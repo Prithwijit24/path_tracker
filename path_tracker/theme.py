@@ -77,4 +77,7 @@ QDialog {{ background: {c['panel']}; }}
 #fieldError {{ color: {c['overdue']}; font-size: 12px; }}
 #banner {{ background: #451A03; color: #FDE68A; border: 1px solid #B45309; border-radius: 8px; padding: 8px 12px; }}
 QRadioButton::indicator {{ width: 16px; height: 16px; }}
+QLabel {{ background: transparent; }}
+QPushButton:disabled {{ background: {c['panel']}; color: {c['text_dim']}; border: 1px solid {c['border']}; }}
+QPushButton#primaryButton:disabled {{ background: {c['panel']}; color: {c['text_dim']}; }}
 """

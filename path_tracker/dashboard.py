@@ -254,6 +254,8 @@ class DashboardPage(QWidget):
         today = dt.date.today()
         self._custom_start.setDate(today - dt.timedelta(days=6))
         self._custom_end.setDate(today)
+        for w in (self._custom_start, self._custom_end):
+            w.setDisplayFormat("yyyy-MM-dd")
         self._apply_custom = QPushButton("Apply custom range")
         self._apply_custom.setObjectName("primaryButton")
         self._apply_custom.clicked.connect(self.refresh)
