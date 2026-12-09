@@ -94,4 +94,5 @@ QDialog {{ background: {c['panel']}; }}
 QLabel {{ background: transparent; }}
 QPushButton:disabled {{ background: {c['track']}; color: {c['text_dim']}; border: 1px solid {c['track']}; }}
 QPushButton#primaryButton:disabled {{ background: {c['track']}; color: {c['text_dim']}; border: 1px solid {c['track']}; }}
+QPushButton:focus {{ border-color: {c['accent']}; }}
 """

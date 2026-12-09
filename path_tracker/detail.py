@@ -103,10 +103,13 @@ class TopicDetailPage(QWidget):
             desc.setObjectName("muted")
             self._content.addWidget(desc)
 
-        add_sub = QPushButton("+  Add subtopic")
+        add_row = QHBoxLayout()
+        add_sub = QPushButton("+ Add subtopic")
         add_sub.setObjectName("addButton")
         add_sub.clicked.connect(lambda: self._add_subtopic())
-        self._content.addWidget(add_sub)
+        add_row.addWidget(add_sub)
+        add_row.addStretch(1)
+        self._content.addLayout(add_row)
 
         if not subtopics:
             empty = QLabel(

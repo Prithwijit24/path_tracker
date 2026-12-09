@@ -78,6 +78,12 @@ class BarChartWidget(QWidget):
             p.end()
             return
         max_v = max(v for _, v in self.items)
+        for frac in (0.25, 0.5, 0.75, 1.0):
+            y = int(bottom - plot_h * frac)
+            p.setPen(QPen(QColor(COLORS["track"]), 1))
+            p.drawLine(0, y, w, y)
+        p.setPen(QColor(COLORS["text_dim"]))
+        p.drawText(0, 0, w, 16, Qt.AlignLeft, f"max {max_v:g}")
         n = len(self.items)
         slot = w / n
         bar_w = max(2, min(56, slot * 0.65))
@@ -239,6 +245,12 @@ class DashboardPage(QWidget):
         title = QLabel("Dashboard")
         title.setObjectName("pageTitle")
         layout.addWidget(title)
+        separator = QFrame()
+        separator.setFrameShape(QFrame.HLine)
+        separator.setStyleSheet(
+            f"color: {COLORS['border']}; background-color: {COLORS['border']}; "
+            "max-height: 1px; border: none;")
+        layout.addWidget(separator)
 
         row = QHBoxLayout()
         self._group = QButtonGroup(self)
@@ -349,6 +361,7 @@ class DashboardPage(QWidget):
         row = QHBoxLayout()
         for label, value, sub in cards:
             frame = QFrame(objectName="panel")
+            frame.setToolTip(sub)
             lay = QVBoxLayout(frame)
             lay.setContentsMargins(14, 10, 14, 10)
             l1 = QLabel(label); l1.setObjectName("kpiLabel")
