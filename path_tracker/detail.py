@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 from path_tracker.board import clear_layout
 from path_tracker.dialogs import SubtopicDialog, TaskDialog, confirm, show_error
 from path_tracker.repository import CATEGORY_LABELS
-from path_tracker.theme import CATEGORY_COLORS
+from path_tracker.theme import CATEGORY_COLORS, elevate
 
 log = logging.getLogger(__name__)
 
@@ -124,6 +124,7 @@ class TopicDetailPage(QWidget):
 
     def _subtopic_panel(self, sub, topic):
         panel = QFrame(objectName="panel")
+        elevate(panel, blur=16, y=5, alpha=38)
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(14, 12, 14, 12)
         layout.setSpacing(8)

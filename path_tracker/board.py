@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
 
 from path_tracker.dialogs import TopicDialog, confirm, show_error
 from path_tracker.repository import CATEGORIES, CATEGORY_LABELS
-from path_tracker.theme import CATEGORY_COLORS
+from path_tracker.theme import CATEGORY_COLORS, elevate, gloss_gradient
 
 log = logging.getLogger(__name__)
 
@@ -35,6 +35,7 @@ class TopicCard(QFrame):
         self.topic = topic
         self.setObjectName("topicCard")
         self.setCursor(Qt.PointingHandCursor)
+        elevate(self, blur=16, y=4, alpha=38)
         color = CATEGORY_COLORS[topic["category"]]
 
         layout = QVBoxLayout(self)
@@ -54,7 +55,8 @@ class TopicCard(QFrame):
         )
         counts.setObjectName("muted")
         bar = QProgressBar()
-        bar.setStyleSheet(f"QProgressBar::chunk {{ background: {color}; border-radius: 4px; }}")
+        bar.setStyleSheet(
+            f"QProgressBar::chunk {{ background: {gloss_gradient(color)}; border-radius: 6px; margin: 1px; }}")
         bar.setRange(0, 100)
         bar.setValue(round(100 * done / total) if total else 0)
         bar.setFormat("")
@@ -111,6 +113,8 @@ class BoardPage(QWidget):
         columns_row.setSpacing(14)
         for cat in CATEGORIES:
             frame = QFrame(objectName="columnPanel")
+            frame.setProperty("cat", cat)
+            elevate(frame, blur=22, y=7, alpha=46)
             col = QVBoxLayout(frame)
             col.setContentsMargins(12, 10, 12, 12)
             col.setSpacing(8)

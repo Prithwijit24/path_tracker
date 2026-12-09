@@ -13,6 +13,7 @@ from path_tracker.board import BoardPage
 from path_tracker.clock import AnalogClock, UsageTracker, format_hms
 from path_tracker.dashboard import DashboardPage
 from path_tracker.detail import TopicDetailPage
+from path_tracker.theme import elevate
 
 log = logging.getLogger(__name__)
 
@@ -38,6 +39,7 @@ class MainWindow(QMainWindow):
         self._shown_date = today
 
         central = QWidget()
+        central.setObjectName("appBackground")
         root = QHBoxLayout(central)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
@@ -87,6 +89,7 @@ class MainWindow(QMainWindow):
         lay.addStretch(1)
 
         self._analog = AnalogClock()
+        elevate(self._analog, blur=20, y=6, alpha=48)
         lay.addWidget(self._analog, 0, Qt.AlignHCenter)
         self._digital = QLabel("00:00:00")
         self._digital.setAlignment(Qt.AlignCenter)

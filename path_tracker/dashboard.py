@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 
 from path_tracker.clock import format_hms
 from path_tracker.repository import CATEGORIES, CATEGORY_LABELS, range_bounds
-from path_tracker.theme import COLORS, CATEGORY_COLORS
+from path_tracker.theme import COLORS, CATEGORY_COLORS, elevate, gloss_gradient
 
 log = logging.getLogger(__name__)
 
@@ -100,7 +100,7 @@ class BarChartWidget(QWidget):
             if i % step == 0:
                 p.drawText(int(i * slot), bottom + 4, int(slot * 2), 16,
                            Qt.AlignLeft, label)
-        p.setPen(QPen(QColor(COLORS["border"]), 1))
+        p.setPen(QPen(QColor(COLORS["border_soft"]), 1))
         p.drawLine(0, bottom, w, bottom)
         p.end()
 
@@ -123,7 +123,7 @@ class DonutWidget(QWidget):
         total = sum(v for _, v, _ in self.parts)
         p.setPen(Qt.NoPen)
         if total == 0:
-            p.setBrush(QColor(COLORS["border"]))
+            p.setBrush(QColor(COLORS["border_soft"]))
             p.drawEllipse(rect_x, rect_y, size, size)
             p.setPen(QColor(COLORS["text_dim"]))
             p.drawText(rect_x, rect_y, size, size, Qt.AlignCenter, "No\ncompletions")
@@ -183,7 +183,7 @@ class HeatmapWidget(QWidget):
         weeks = (days[-1] - first).days // 7 + 1
         max_v = max(self.data.values()) or 1
         cell = max(8, min(16, (self.width() - 60) // max(weeks, 1) - 2))
-        base = QColor(COLORS["border"])
+        base = QColor(COLORS["border_soft"])
         p.setFont(QFont("Segoe UI", 9))
         for day in days:
             delta = (day - first).days
@@ -210,6 +210,7 @@ class HeatmapWidget(QWidget):
 
 def _panel(title):
     frame = QFrame(objectName="panel")
+    elevate(frame, blur=16, y=5, alpha=38)
     layout = QVBoxLayout(frame)
     layout.setContentsMargins(16, 12, 16, 12)
     label = QLabel(title)
@@ -240,6 +241,7 @@ class DashboardPage(QWidget):
     # -- header / toggle -------------------------------------------------------------
     def _build_header(self):
         box = QFrame(objectName="panel")
+        elevate(box, blur=22, y=7, alpha=48)
         layout = QVBoxLayout(box)
         layout.setContentsMargins(16, 12, 16, 12)
         title = QLabel("Dashboard")
@@ -362,6 +364,7 @@ class DashboardPage(QWidget):
         for label, value, sub in cards:
             frame = QFrame(objectName="panel")
             frame.setToolTip(sub)
+            elevate(frame, blur=14, y=4, alpha=36)
             lay = QVBoxLayout(frame)
             lay.setContentsMargins(14, 10, 14, 10)
             l1 = QLabel(label); l1.setObjectName("kpiLabel")
@@ -414,7 +417,7 @@ class DashboardPage(QWidget):
             name.setStyleSheet(f"color: {CATEGORY_COLORS[c['category']]}; font-weight: 600;")
             bar = QProgressBar()
             bar.setStyleSheet(
-                f"QProgressBar::chunk {{ background: {CATEGORY_COLORS[c['category']]}; border-radius: 4px; }}")
+                f"QProgressBar::chunk {{ background: {gloss_gradient(CATEGORY_COLORS[c['category']])}; border-radius: 6px; margin: 1px; }}")
             bar.setRange(0, 100)
             bar.setValue(int(round(c["pct"])))
             bar.setFormat("")
@@ -437,7 +440,7 @@ class DashboardPage(QWidget):
             name.setStyleSheet(f"color: {CATEGORY_COLORS[tp['category']]}; font-weight: 600;")
             bar = QProgressBar()
             bar.setStyleSheet(
-                f"QProgressBar::chunk {{ background: {CATEGORY_COLORS[tp['category']]}; border-radius: 4px; }}")
+                f"QProgressBar::chunk {{ background: {gloss_gradient(CATEGORY_COLORS[tp['category']])}; border-radius: 6px; margin: 1px; }}")
             bar.setRange(0, 100)
             bar.setValue(int(round(tp["pct"])))
             bar.setFixedHeight(8)

@@ -9,7 +9,7 @@ import datetime as dt
 import math
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtGui import QColor, QPainter, QPen, QRadialGradient
 from PySide6.QtWidgets import QWidget
 
 from path_tracker.theme import COLORS
@@ -105,8 +105,11 @@ class AnalogClock(QWidget):
         cx = cy = self.width() / 2
         r = min(self.width(), self.height()) / 2 - 6
 
-        p.setBrush(QColor(COLORS["panel"]))
-        p.setPen(QPen(QColor(COLORS["border_strong"]), 1.5))
+        face = QRadialGradient(cx - r * 0.3, cy - r * 0.35, r * 1.5, cx, cy, r)
+        face.setColorAt(0, QColor("#FFFFFF"))
+        face.setColorAt(1, QColor("#E7EEF9"))
+        p.setBrush(face)
+        p.setPen(QPen(QColor(255, 255, 255, 235), 2))
         p.drawEllipse(int(cx - r), int(cy - r), int(2 * r), int(2 * r))
 
         for i in range(60):
