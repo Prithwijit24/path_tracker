@@ -176,6 +176,7 @@ class TopicDetailPage(QWidget):
 
     def _task_row(self, task):
         row = QWidget()
+        row.setStyleSheet("background: transparent;")
         layout = QHBoxLayout(row)
         layout.setContentsMargins(4, 2, 4, 2)
         layout.setSpacing(8)

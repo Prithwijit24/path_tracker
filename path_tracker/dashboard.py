@@ -13,7 +13,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
     QButtonGroup, QDateEdit, QFrame, QHBoxLayout, QLabel, QProgressBar,
-    QPushButton, QRadioButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
+    QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from path_tracker.clock import format_hms
@@ -184,8 +184,9 @@ class HeatmapWidget(QWidget):
             x = 40 + (delta // 7) * (cell + 2)
             y = 24 + (delta % 7) * (cell + 2)
             intensity = self.data[day] / max_v
-            col = QColor(45, 212, 191)
-            col.setAlpha(int(40 + 215 * intensity)) if self.data[day] else None
+            col = QColor(0, 113, 227)
+            if self.data[day]:
+                col.setAlpha(int(35 + 200 * intensity))
             p.setBrush(col if self.data[day] else base)
             p.setPen(Qt.NoPen)
             p.drawRoundedRect(x, y, cell, cell, 3, 3)
@@ -197,7 +198,7 @@ class HeatmapWidget(QWidget):
             p.drawText(40 + w * (cell + 2), 4, 40, 16, Qt.AlignLeft, month)
         p.setPen(QColor(COLORS["text_dim"]))
         p.drawText(0, 24 + 7 * (cell + 2) + 4, 400, 16, Qt.AlignLeft,
-                   "Darker teal = more focused time that day")
+                   "Darker blue = more focused time that day")
         p.end()
 
 
@@ -243,10 +244,11 @@ class DashboardPage(QWidget):
         self._group = QButtonGroup(self)
         self._group.setExclusive(True)
         for kind in RANGES:
-            btn = QRadioButton(RANGE_LABELS[kind])
+            btn = QPushButton(RANGE_LABELS[kind])
+            btn.setObjectName("segmentButton")
+            btn.setCheckable(True)
             btn.setChecked(kind == self._range)
-            btn.toggled.connect(
-                lambda checked, k=kind: self._on_range_changed(k) if checked else None)
+            btn.clicked.connect(lambda _checked=False, k=kind: self._on_range_changed(k))
             self._group.addButton(btn)
             row.addWidget(btn)
         self._custom_start = QDateEdit(calendarPopup=True)
@@ -398,10 +400,12 @@ class DashboardPage(QWidget):
                           f"scheduled done ({c['pct']:.0f}%)")
             name.setStyleSheet(f"color: {CATEGORY_COLORS[c['category']]}; font-weight: 600;")
             bar = QProgressBar()
+            bar.setStyleSheet(
+                f"QProgressBar::chunk {{ background: {CATEGORY_COLORS[c['category']]}; border-radius: 4px; }}")
             bar.setRange(0, 100)
             bar.setValue(int(round(c["pct"])))
             bar.setFormat("")
-            bar.setFixedHeight(12)
+            bar.setFixedHeight(8)
             row.addWidget(name)
             row.addWidget(bar, 1)
             lay.addLayout(row)
@@ -419,9 +423,11 @@ class DashboardPage(QWidget):
             name = QLabel(f"● {tp['title']}  ({tp['completed_scheduled']}/{tp['scheduled']})")
             name.setStyleSheet(f"color: {CATEGORY_COLORS[tp['category']]}; font-weight: 600;")
             bar = QProgressBar()
+            bar.setStyleSheet(
+                f"QProgressBar::chunk {{ background: {CATEGORY_COLORS[tp['category']]}; border-radius: 4px; }}")
             bar.setRange(0, 100)
             bar.setValue(int(round(tp["pct"])))
-            bar.setFixedHeight(14)
+            bar.setFixedHeight(8)
             row.addWidget(name)
             row.addWidget(bar, 1)
             lay.addLayout(row)

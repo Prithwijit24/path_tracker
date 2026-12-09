@@ -105,15 +105,15 @@ class AnalogClock(QWidget):
         cx = cy = self.width() / 2
         r = min(self.width(), self.height()) / 2 - 6
 
-        p.setBrush(QColor(COLORS["panel_alt"]))
-        p.setPen(QPen(QColor(COLORS["border"]), 2))
+        p.setBrush(QColor(COLORS["panel"]))
+        p.setPen(QPen(QColor(COLORS["border_strong"]), 1.5))
         p.drawEllipse(int(cx - r), int(cy - r), int(2 * r), int(2 * r))
 
         for i in range(60):
             ang = math.radians(i * 6 - 90)
             major = i % 5 == 0
             inner = r - (14 if major else 8)
-            pen = QPen(QColor(COLORS["text_dim"] if major else COLORS["border"]),
+            pen = QPen(QColor(COLORS["text_dim"] if major else COLORS["border_strong"]),
                        3 if major else 1)
             p.setPen(pen)
             p.drawLine(int(cx + inner * math.cos(ang)), int(cy + inner * math.sin(ang)),

@@ -54,10 +54,11 @@ class TopicCard(QFrame):
         )
         counts.setObjectName("muted")
         bar = QProgressBar()
+        bar.setStyleSheet(f"QProgressBar::chunk {{ background: {color}; border-radius: 4px; }}")
         bar.setRange(0, 100)
         bar.setValue(round(100 * done / total) if total else 0)
-        bar.setFormat(f"{bar.value()}%")
-        bar.setFixedHeight(14)
+        bar.setFormat("")
+        bar.setFixedHeight(10)
 
         buttons = QHBoxLayout()
         open_btn = QPushButton("Open →")
