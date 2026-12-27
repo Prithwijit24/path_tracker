@@ -79,16 +79,16 @@ struct App {
 }
 
 fn cat_color(cat: &str) -> Color {
-    match cat { "theoretical"=>Color::Rgb(108,99,255), "technical"=>Color::Rgb(0,170,160), "soft_skills"=>Color::Rgb(220,140,30), _=>Color::Gray }
+    match cat { "theoretical"=>Color::Rgb(140,132,255), "technical"=>Color::Rgb(80,220,200), "soft_skills"=>Color::Rgb(255,190,90), _=>Color::Gray }
 }
-fn accent() -> Color { Color::Rgb(70,140,255) }
-fn bg() -> Color { Color::Rgb(245,247,251) }
-fn panel() -> Color { Color::Rgb(255,255,255) }
-fn panel_alt() -> Color { Color::Rgb(236,242,250) }
-fn text() -> Color { Color::Rgb(35,40,55) }
-fn muted() -> Color { Color::Rgb(110,118,135) }
-fn good() -> Color { Color::Rgb(40,160,90) }
-fn bad() -> Color { Color::Rgb(210,70,85) }
+fn accent() -> Color { Color::Rgb(110,170,255) }
+fn bg() -> Color { Color::Rgb(10,12,16) }
+fn panel() -> Color { Color::Rgb(20,24,32) }
+fn panel_alt() -> Color { Color::Rgb(30,36,48) }
+fn text() -> Color { Color::Rgb(230,235,245) }
+fn muted() -> Color { Color::Rgb(150,160,180) }
+fn good() -> Color { Color::Rgb(90,210,140) }
+fn bad() -> Color { Color::Rgb(255,110,130) }
 
 impl App {
     fn new(db: &Database) -> Result<Self> {
@@ -445,7 +445,7 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
 }
 
 fn draw_sidebar(f:&mut ratatui::Frame, app:&mut App, area:Rect) {
-    let block = Block::default().borders(Borders::ALL).border_style(Style::default().fg(Color::Rgb(200,215,235)))
+    let block = Block::default().borders(Borders::ALL).border_style(Style::default().fg(Color::Rgb(60,75,100)))
         .style(Style::default().bg(panel()).fg(text())).title(Span::styled(" Path Tracker ", Style::default().fg(accent()).add_modifier(Modifier::BOLD)));
     f.render_widget(block.clone(), area);
     let inner = block.inner(area);
@@ -457,7 +457,7 @@ fn draw_sidebar(f:&mut ratatui::Frame, app:&mut App, area:Rect) {
     app.nav_board = chunks[2];
     let nav_btn = |label:&str, active:bool, hint:&str| {
         let style = if active { Style::default().fg(Color::White).bg(accent()).add_modifier(Modifier::BOLD) } else { Style::default().fg(text()).bg(panel_alt()) };
-        Paragraph::new(vec![Line::from(Span::styled(format!(" {label} "), style)), Line::from(Span::styled(format!(" {hint}"), Style::default().fg(muted())) )]).block(Block::default().borders(Borders::ALL).border_style(Style::default().fg(if active{accent()} else {Color::Rgb(210,220,235)})).style(Style::default().bg(if active{Color::Rgb(225,238,255)} else {panel()})))
+        Paragraph::new(vec![Line::from(Span::styled(format!(" {label} "), style)), Line::from(Span::styled(format!(" {hint}"), Style::default().fg(muted())) )]).block(Block::default().borders(Borders::ALL).border_style(Style::default().fg(if active{accent()} else {Color::Rgb(55,70,95)})).style(Style::default().bg(if active{Color::Rgb(35,55,85)} else {panel()})))
     };
     f.render_widget(nav_btn("Dashboard", app.page==Page::Dashboard, "(Tab/1)"), chunks[1]);
     f.render_widget(nav_btn("Board", app.page==Page::Board || app.page==Page::Detail, "(Tab)"), chunks[2]);
@@ -468,14 +468,14 @@ fn draw_sidebar(f:&mut ratatui::Frame, app:&mut App, area:Rect) {
     lines.push(Line::from(Span::styled(format!("  {}", format_hms(app.tracker.display_seconds_today())), Style::default().fg(text()).add_modifier(Modifier::BOLD))));
     lines.push(Line::from(Span::styled("  focused today", Style::default().fg(muted()))));
     lines.push(Line::from(Span::styled(format!("  session {}", format_hms(app.tracker.session_seconds)), Style::default().fg(muted()))));
-    f.render_widget(Paragraph::new(lines).block(Block::default().borders(Borders::ALL).border_style(Style::default().fg(Color::Rgb(200,215,235))).title(Span::styled(" Analog Clock ", Style::default().fg(muted())))).alignment(Alignment::Left), chunks[3]);
+    f.render_widget(Paragraph::new(lines).block(Block::default().borders(Borders::ALL).border_style(Style::default().fg(Color::Rgb(60,75,100))).title(Span::styled(" Analog Clock ", Style::default().fg(muted())))).alignment(Alignment::Left), chunks[3]);
 
     app.pause_btn = chunks[5];
     let p_label = if app.tracker.paused { " ▶ Resume clock (p) " } else { " ⏸ Pause clock (p) " };
-    f.render_widget(Paragraph::new(p_label).style(Style::default().fg(text()).bg(Color::Rgb(232,240,252))).block(Block::default().borders(Borders::ALL).border_style(Style::default().fg(Color::Rgb(180,200,230)))), chunks[5]);
+    f.render_widget(Paragraph::new(p_label).style(Style::default().fg(text()).bg(Color::Rgb(35,50,75))).block(Block::default().borders(Borders::ALL).border_style(Style::default().fg(Color::Rgb(70,95,130)))), chunks[5]);
 
     app.backup_btn = chunks[6];
-    f.render_widget(Paragraph::new(" 💾 Backup now (b) ").style(Style::default().fg(text()).bg(Color::Rgb(232,245,238))).block(Block::default().borders(Borders::ALL).border_style(Style::default().fg(Color::Rgb(180,215,195)))), chunks[6]);
+    f.render_widget(Paragraph::new(" 💾 Backup now (b) ").style(Style::default().fg(text()).bg(Color::Rgb(30,55,45))).block(Block::default().borders(Borders::ALL).border_style(Style::default().fg(Color::Rgb(70,120,95)))), chunks[6]);
 
     let footer = Paragraph::new(vec![Line::from(Span::styled("Local DuckDB storage", Style::default().fg(muted()))), Line::from(Span::styled("data/path_tracker.duckdb", Style::default().fg(muted())))])
         .wrap(Wrap{trim:true});
@@ -483,8 +483,8 @@ fn draw_sidebar(f:&mut ratatui::Frame, app:&mut App, area:Rect) {
 }
 
 fn draw_status(f:&mut ratatui::Frame, app:&mut App, area:Rect) {
-    let msg = Paragraph::new(app.status.clone()).style(Style::default().fg(text()).bg(Color::Rgb(235,240,248)))
-        .block(Block::default().borders(Borders::ALL).border_style(Style::default().fg(Color::Rgb(200,215,235))).title(" Status "));
+    let msg = Paragraph::new(app.status.clone()).style(Style::default().fg(text()).bg(Color::Rgb(25,30,40)))
+        .block(Block::default().borders(Borders::ALL).border_style(Style::default().fg(Color::Rgb(60,75,100))).title(" Status "));
     f.render_widget(msg, area);
 }
 
@@ -492,7 +492,7 @@ fn draw_dashboard(f:&mut ratatui::Frame, app:&mut App, area:Rect) {
     let chunks = Layout::default().direction(Direction::Vertical)
         .constraints([Constraint::Length(3), Constraint::Length(5), Constraint::Min(10)]).split(area);
     // header + range
-    let header = Block::default().borders(Borders::ALL).border_style(Style::default().fg(Color::Rgb(200,215,235)))
+    let header = Block::default().borders(Borders::ALL).border_style(Style::default().fg(Color::Rgb(60,75,100)))
         .style(Style::default().bg(panel())).title(Span::styled(" Dashboard ", Style::default().fg(accent()).add_modifier(Modifier::BOLD)));
     f.render_widget(header.clone(), chunks[0]);
     let inner = header.inner(chunks[0]);
@@ -505,7 +505,7 @@ fn draw_dashboard(f:&mut ratatui::Frame, app:&mut App, area:Rect) {
         app.range_hits.push((rect, *rk));
         let active = app.range == *rk;
         let style = if active { Style::default().fg(Color::White).bg(accent()).add_modifier(Modifier::BOLD) } else { Style::default().fg(text()).bg(panel_alt()) };
-        f.render_widget(Paragraph::new(format!(" {} ", rk.label())).style(style).block(Block::default().borders(Borders::ALL).border_style(Style::default().fg(if active{accent()} else {Color::Rgb(210,220,235)}))), rect);
+        f.render_widget(Paragraph::new(format!(" {} ", rk.label())).style(style).block(Block::default().borders(Borders::ALL).border_style(Style::default().fg(if active{accent()} else {Color::Rgb(55,70,95)}))), rect);
     }
     let (s,e)=app.current_range();
     f.render_widget(Paragraph::new(format!(" {} → {} ", s, e)).style(Style::default().fg(muted())), cols[6]);
@@ -522,7 +522,7 @@ fn draw_dashboard(f:&mut ratatui::Frame, app:&mut App, area:Rect) {
         ("Overdue", format!("{}", k.overdue_count), bad()),
     ];
     for (i,(label,val,color)) in cards.iter().enumerate() {
-        let block = Block::default().borders(Borders::ALL).border_style(Style::default().fg(Color::Rgb(215,225,240))).style(Style::default().bg(panel()));
+        let block = Block::default().borders(Borders::ALL).border_style(Style::default().fg(Color::Rgb(55,70,95))).style(Style::default().bg(panel()));
         let p = Paragraph::new(vec![Line::from(Span::styled(label.to_string(), Style::default().fg(muted()))), Line::from(Span::styled(val.clone(), Style::default().fg(*color).add_modifier(Modifier::BOLD)))]).block(block);
         f.render_widget(p, kpis[i]);
     }
@@ -541,7 +541,7 @@ fn draw_bar_lines(series: &[(String,i64)], max_label:&str, color:Color, width:us
         let n = ((*v as f64 / maxv as f64) * width as f64).round() as usize;
         let bar = "█".repeat(n);
         let pad = "░".repeat(width.saturating_sub(n));
-        out.push(Line::from(vec![Span::styled(format!("{label:>6} "), Style::default().fg(muted())), Span::styled(bar, Style::default().fg(color)), Span::styled(pad, Style::default().fg(Color::Rgb(225,232,242))), Span::styled(format!(" {v}"), Style::default().fg(text()))]));
+        out.push(Line::from(vec![Span::styled(format!("{label:>6} "), Style::default().fg(muted())), Span::styled(bar, Style::default().fg(color)), Span::styled(pad, Style::default().fg(Color::Rgb(45,55,75))), Span::styled(format!(" {v}"), Style::default().fg(text()))]));
     }
     out
 }
@@ -553,12 +553,12 @@ fn draw_charts(f:&mut ratatui::Frame, app:&mut App, area:Rect) {
     // completions chart
     let comp: Vec<(String,i64)> = app.dashboard.series.iter().map(|p| (p.date.format("%d%b").to_string(), p.completed)).collect();
     let comp_lines = draw_bar_lines(&comp, "Completions / day", good(), 18);
-    f.render_widget(Paragraph::new(comp_lines).block(Block::default().borders(Borders::ALL).border_style(Style::default().fg(Color::Rgb(215,225,240))).style(Style::default().bg(panel())).title(Span::styled(" Completions ", Style::default().fg(good()).add_modifier(Modifier::BOLD)))), top[0]);
+    f.render_widget(Paragraph::new(comp_lines).block(Block::default().borders(Borders::ALL).border_style(Style::default().fg(Color::Rgb(55,70,95))).style(Style::default().bg(panel())).title(Span::styled(" Completions ", Style::default().fg(good()).add_modifier(Modifier::BOLD)))), top[0]);
 
     // time chart
     let time: Vec<(String,i64)> = app.dashboard.series.iter().map(|p| (p.date.format("%d%b").to_string(), p.seconds/60)).collect();
     let time_lines = draw_bar_lines(&time, "Focused minutes / day", accent(), 18);
-    f.render_widget(Paragraph::new(time_lines).block(Block::default().borders(Borders::ALL).border_style(Style::default().fg(Color::Rgb(215,225,240))).style(Style::default().bg(panel())).title(Span::styled(" Focused time ", Style::default().fg(accent()).add_modifier(Modifier::BOLD)))), top[1]);
+    f.render_widget(Paragraph::new(time_lines).block(Block::default().borders(Borders::ALL).border_style(Style::default().fg(Color::Rgb(55,70,95))).style(Style::default().bg(panel())).title(Span::styled(" Focused time ", Style::default().fg(accent()).add_modifier(Modifier::BOLD)))), top[1]);
 
     // category + topic progress
     let bottom = Layout::default().direction(Direction::Horizontal).constraints([Constraint::Percentage(50), Constraint::Percentage(50)]).split(rows[1]);
@@ -566,18 +566,18 @@ fn draw_charts(f:&mut ratatui::Frame, app:&mut App, area:Rect) {
     for c in &app.dashboard.category_stats {
         let pct = if c.scheduled>0 { (c.completed_scheduled*100)/c.scheduled } else {0};
         let n = (pct as usize / 5).min(20);
-        cat_lines.push(Line::from(vec![Span::styled(format!("{:<12}", category_label(&c.category)), Style::default().fg(cat_color(&c.category)).add_modifier(Modifier::BOLD)), Span::styled("█".repeat(n), Style::default().fg(cat_color(&c.category))), Span::styled("░".repeat(20-n), Style::default().fg(Color::Rgb(225,232,242))), Span::styled(format!(" {}/{} {}%", c.completed_scheduled,c.scheduled,pct), Style::default().fg(muted()))]));
+        cat_lines.push(Line::from(vec![Span::styled(format!("{:<12}", category_label(&c.category)), Style::default().fg(cat_color(&c.category)).add_modifier(Modifier::BOLD)), Span::styled("█".repeat(n), Style::default().fg(cat_color(&c.category))), Span::styled("░".repeat(20-n), Style::default().fg(Color::Rgb(45,55,75))), Span::styled(format!(" {}/{} {}%", c.completed_scheduled,c.scheduled,pct), Style::default().fg(muted()))]));
     }
-    f.render_widget(Paragraph::new(cat_lines).block(Block::default().borders(Borders::ALL).border_style(Style::default().fg(Color::Rgb(215,225,240))).style(Style::default().bg(panel())).title(Span::styled(" Category progress ", Style::default().fg(text()).add_modifier(Modifier::BOLD)))), bottom[0]);
+    f.render_widget(Paragraph::new(cat_lines).block(Block::default().borders(Borders::ALL).border_style(Style::default().fg(Color::Rgb(55,70,95))).style(Style::default().bg(panel())).title(Span::styled(" Category progress ", Style::default().fg(text()).add_modifier(Modifier::BOLD)))), bottom[0]);
 
     let mut tp_lines = Vec::new();
     if app.dashboard.topic_progress.is_empty() { tp_lines.push(Line::from(Span::styled("No scheduled tasks in this range.", Style::default().fg(muted())))); }
     for tp in app.dashboard.topic_progress.iter().take(8) {
         let pct = if tp.scheduled>0 { (tp.completed_scheduled*100)/tp.scheduled } else {0};
         let n = (pct as usize / 5).min(20);
-        tp_lines.push(Line::from(vec![Span::styled(format!("{} ", tp.title), Style::default().fg(cat_color(&tp.category))), Span::styled(format!("{pct}% "), Style::default().fg(muted())), Span::styled("█".repeat(n), Style::default().fg(cat_color(&tp.category))), Span::styled("░".repeat(20-n), Style::default().fg(Color::Rgb(225,232,242)))]));
+        tp_lines.push(Line::from(vec![Span::styled(format!("{} ", tp.title), Style::default().fg(cat_color(&tp.category))), Span::styled(format!("{pct}% "), Style::default().fg(muted())), Span::styled("█".repeat(n), Style::default().fg(cat_color(&tp.category))), Span::styled("░".repeat(20-n), Style::default().fg(Color::Rgb(45,55,75)))]));
     }
-    f.render_widget(Paragraph::new(tp_lines).wrap(Wrap{trim:true}).block(Block::default().borders(Borders::ALL).border_style(Style::default().fg(Color::Rgb(215,225,240))).style(Style::default().bg(panel())).title(Span::styled(" Topic progress ", Style::default().fg(text()).add_modifier(Modifier::BOLD)))), bottom[1]);
+    f.render_widget(Paragraph::new(tp_lines).wrap(Wrap{trim:true}).block(Block::default().borders(Borders::ALL).border_style(Style::default().fg(Color::Rgb(55,70,95))).style(Style::default().bg(panel())).title(Span::styled(" Topic progress ", Style::default().fg(text()).add_modifier(Modifier::BOLD)))), bottom[1]);
 }
 
 fn draw_lists(f:&mut ratatui::Frame, app:&mut App, area:Rect) {
@@ -589,14 +589,14 @@ fn draw_lists(f:&mut ratatui::Frame, app:&mut App, area:Rect) {
         let color = if t.status=="completed" { good() } else { muted() };
         today_lines.push(Line::from(vec![Span::styled(format!("{mark} "), Style::default().fg(color)), Span::styled(t.title.clone(), Style::default().fg(text())), Span::styled(format!("  ({})", t.subtopic_title), Style::default().fg(muted()))]));
     }
-    f.render_widget(Paragraph::new(today_lines).wrap(Wrap{trim:true}).block(Block::default().borders(Borders::ALL).border_style(Style::default().fg(Color::Rgb(215,225,240))).style(Style::default().bg(panel())).title(Span::styled(" Today ", Style::default().fg(accent()).add_modifier(Modifier::BOLD)))), rows[0]);
+    f.render_widget(Paragraph::new(today_lines).wrap(Wrap{trim:true}).block(Block::default().borders(Borders::ALL).border_style(Style::default().fg(Color::Rgb(55,70,95))).style(Style::default().bg(panel())).title(Span::styled(" Today ", Style::default().fg(accent()).add_modifier(Modifier::BOLD)))), rows[0]);
 
     let mut od = Vec::new();
     if app.dashboard.overdue.is_empty() { od.push(Line::from(Span::styled("No overdue tasks. Nice.", Style::default().fg(good())))); }
     for t in app.dashboard.overdue.iter().take(10) {
         od.push(Line::from(vec![Span::styled("! ", Style::default().fg(bad()).add_modifier(Modifier::BOLD)), Span::styled(t.title.clone(), Style::default().fg(text())), Span::styled(format!("  {}  {}", t.task_date, t.topic_title), Style::default().fg(muted()))]));
     }
-    f.render_widget(Paragraph::new(od).wrap(Wrap{trim:true}).block(Block::default().borders(Borders::ALL).border_style(Style::default().fg(Color::Rgb(215,225,240))).style(Style::default().bg(panel())).title(Span::styled(" Overdue ", Style::default().fg(bad()).add_modifier(Modifier::BOLD)))), rows[1]);
+    f.render_widget(Paragraph::new(od).wrap(Wrap{trim:true}).block(Block::default().borders(Borders::ALL).border_style(Style::default().fg(Color::Rgb(55,70,95))).style(Style::default().bg(panel())).title(Span::styled(" Overdue ", Style::default().fg(bad()).add_modifier(Modifier::BOLD)))), rows[1]);
 }
 
 fn draw_board(f:&mut ratatui::Frame, app:&mut App, area:Rect) {
@@ -606,7 +606,7 @@ fn draw_board(f:&mut ratatui::Frame, app:&mut App, area:Rect) {
     for (i, cat) in CATEGORIES.iter().enumerate() {
         let color = cat_color(cat);
         let block = Block::default().borders(Borders::ALL).border_style(Style::default().fg(color))
-            .style(Style::default().bg(Color::Rgb(252,253,255)))
+            .style(Style::default().bg(Color::Rgb(16,20,28)))
             .title(Span::styled(format!(" {} ", category_label(cat)), Style::default().fg(color).add_modifier(Modifier::BOLD)));
         f.render_widget(block.clone(), cols[i]);
         let inner = block.inner(cols[i]);
@@ -614,7 +614,7 @@ fn draw_board(f:&mut ratatui::Frame, app:&mut App, area:Rect) {
         // add button
         let add_rect = rows[0];
         app.add_topic_hits.push((add_rect, cat.to_string()));
-        f.render_widget(Paragraph::new("  + Add topic (a)").style(Style::default().fg(color).bg(Color::Rgb(245,248,255))).block(Block::default().borders(Borders::ALL).border_style(Style::default().fg(Color::Rgb(210,220,235)))), add_rect);
+        f.render_widget(Paragraph::new("  + Add topic (a)").style(Style::default().fg(color).bg(Color::Rgb(30,40,58))).block(Block::default().borders(Borders::ALL).border_style(Style::default().fg(Color::Rgb(55,70,95)))), add_rect);
 
         let list_area = rows[1];
         let mut y = list_area.y;
@@ -626,13 +626,13 @@ fn draw_board(f:&mut ratatui::Frame, app:&mut App, area:Rect) {
             if y + 5 > list_area.y + list_area.height { break; }
             let rect = Rect::new(list_area.x, y, list_area.width, 5);
             let selected = app.sel_col==i && app.sel_topic[i]==idx;
-            let border = if selected { color } else { Color::Rgb(215,225,240) };
-            let bgc = if selected { Color::Rgb(238,244,255) } else { panel() };
+            let border = if selected { color } else { Color::Rgb(55,70,95) };
+            let bgc = if selected { Color::Rgb(35,48,70) } else { panel() };
             let pct = if t.task_total>0 { (t.task_completed*100)/t.task_total } else {0};
             let lines = vec![
                 Line::from(vec![Span::styled(t.title.clone(), Style::default().fg(text()).add_modifier(Modifier::BOLD))]),
                 Line::from(Span::styled(format!("{} subtopics · {}/{} done", t.subtopic_count, t.task_completed, t.task_total), Style::default().fg(muted()))),
-                Line::from(vec![Span::styled("█".repeat((pct as usize/10).min(10)), Style::default().fg(color)), Span::styled("░".repeat(10usize.saturating_sub((pct as usize/10).min(10))), Style::default().fg(Color::Rgb(225,232,242))), Span::styled(format!(" {pct}%"), Style::default().fg(muted()))]),
+                Line::from(vec![Span::styled("█".repeat((pct as usize/10).min(10)), Style::default().fg(color)), Span::styled("░".repeat(10usize.saturating_sub((pct as usize/10).min(10))), Style::default().fg(Color::Rgb(45,55,75))), Span::styled(format!(" {pct}%"), Style::default().fg(muted()))]),
             ];
             f.render_widget(Paragraph::new(lines).block(Block::default().borders(Borders::ALL).border_style(Style::default().fg(border)).style(Style::default().bg(bgc))), rect);
             app.topic_hits.push((rect, t.id.clone()));
@@ -653,11 +653,11 @@ fn draw_detail(f:&mut ratatui::Frame, app:&mut App, area:Rect) {
     let inner = header.inner(chunks[0]);
     let hcols = Layout::default().direction(Direction::Horizontal).constraints([Constraint::Length(10), Constraint::Min(20), Constraint::Length(18), Constraint::Length(18)]).split(inner);
     app.back_hit = hcols[0];
-    f.render_widget(Paragraph::new(" ← Back ").style(Style::default().fg(accent()).bg(Color::Rgb(232,242,255))).block(Block::default().borders(Borders::ALL).border_style(Style::default().fg(Color::Rgb(180,205,235)))), hcols[0]);
+    f.render_widget(Paragraph::new(" ← Back ").style(Style::default().fg(accent()).bg(Color::Rgb(35,50,75))).block(Block::default().borders(Borders::ALL).border_style(Style::default().fg(Color::Rgb(70,100,140)))), hcols[0]);
     let pct = if topic.task_total>0 { (topic.task_completed*100)/topic.task_total } else {0};
     f.render_widget(Paragraph::new(vec![Line::from(vec![Span::styled(category_label(&topic.category), Style::default().fg(cat_color(&topic.category))), Span::styled(format!("   {}/{} tasks done ({pct}%)", topic.task_completed, topic.task_total), Style::default().fg(muted()))]), Line::from(Span::styled(topic.description.clone(), Style::default().fg(muted())))]).wrap(Wrap{trim:true}), hcols[1]);
     app.sub_add_hit = hcols[2];
-    f.render_widget(Paragraph::new(" + Subtopic (s) ").style(Style::default().fg(text()).bg(Color::Rgb(240,248,242))).block(Block::default().borders(Borders::ALL).border_style(Style::default().fg(Color::Rgb(180,215,190)))), hcols[2]);
+    f.render_widget(Paragraph::new(" + Subtopic (s) ").style(Style::default().fg(text()).bg(Color::Rgb(30,50,42))).block(Block::default().borders(Borders::ALL).border_style(Style::default().fg(Color::Rgb(70,120,95)))), hcols[2]);
     f.render_widget(Paragraph::new(" a add task  e edit\nd delete  Space done").style(Style::default().fg(muted())), hcols[3]);
 
     // body: subtopics list + selected subtopic tasks
@@ -670,10 +670,10 @@ fn draw_detail(f:&mut ratatui::Frame, app:&mut App, area:Rect) {
         sub_items.push(ListItem::new(line));
     }
     if sub_items.is_empty() { sub_items.push(ListItem::new(Line::from(Span::styled("No subtopics yet. Press s or click + Subtopic.", Style::default().fg(muted()))))); }
-    f.render_widget(List::new(sub_items).block(Block::default().borders(Borders::ALL).border_style(Style::default().fg(Color::Rgb(210,220,235))).style(Style::default().bg(panel())).title(Span::styled(" Subtopics ", Style::default().fg(text()).add_modifier(Modifier::BOLD)))), body[0]);
+    f.render_widget(List::new(sub_items).block(Block::default().borders(Borders::ALL).border_style(Style::default().fg(Color::Rgb(55,70,95))).style(Style::default().bg(panel())).title(Span::styled(" Subtopics ", Style::default().fg(text()).add_modifier(Modifier::BOLD)))), body[0]);
 
     // tasks
-    let task_block = Block::default().borders(Borders::ALL).border_style(Style::default().fg(Color::Rgb(210,220,235))).style(Style::default().bg(panel()))
+    let task_block = Block::default().borders(Borders::ALL).border_style(Style::default().fg(Color::Rgb(55,70,95))).style(Style::default().bg(panel()))
         .title(Span::styled(format!(" Tasks {} ", app.subtopics.get(app.sel_sub).map(|s|format!("— {}",s.title)).unwrap_or_default()), Style::default().fg(text()).add_modifier(Modifier::BOLD)));
     f.render_widget(task_block.clone(), body[1]);
     let inner = task_block.inner(body[1]);
@@ -696,7 +696,7 @@ fn draw_detail(f:&mut ratatui::Frame, app:&mut App, area:Rect) {
         if y + 2 > inner.y + inner.height { break; }
         let rect = Rect::new(inner.x, y, inner.width, 2);
         let selected = i == app.sel_task;
-        let bgc = if selected { Color::Rgb(238,244,255) } else { panel() };
+        let bgc = if selected { Color::Rgb(35,48,70) } else { panel() };
         let mark = if t.status=="completed" { "[✓]" } else { "[ ]" };
         let mark_color = if t.status=="completed" { good() } else { muted() };
         let title_style = if t.status=="completed" { Style::default().fg(muted()).add_modifier(Modifier::CROSSED_OUT) } else { Style::default().fg(text()) };
@@ -763,7 +763,7 @@ fn draw_modal(f:&mut ratatui::Frame, _app:&mut App, area:Rect, modal:Modal) {
     let mut all = lines;
     all.push(Line::from(""));
     all.push(Line::from(Span::styled(hint, Style::default().fg(muted()))));
-    let block = Block::default().borders(Borders::ALL).border_style(Style::default().fg(accent())).style(Style::default().bg(Color::Rgb(250,252,255)).fg(text()))
+    let block = Block::default().borders(Borders::ALL).border_style(Style::default().fg(accent())).style(Style::default().bg(Color::Rgb(22,28,38)).fg(text()))
         .title(Span::styled(format!(" {title} "), Style::default().fg(accent()).add_modifier(Modifier::BOLD)));
     f.render_widget(Paragraph::new(all).block(block).wrap(Wrap{trim:false}), area);
 }
