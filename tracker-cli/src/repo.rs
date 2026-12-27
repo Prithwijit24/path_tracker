@@ -42,7 +42,6 @@ pub struct DashboardStats {
     pub overdue_count: i64,
     pub series: Vec<DayPoint>,
     pub category_stats: Vec<CategoryStat>,
-    pub topic_progress: Vec<TopicProgress>,
     pub overdue: Vec<Task>,
     pub today_tasks: Vec<Task>,
 }
@@ -50,9 +49,7 @@ pub struct DashboardStats {
 #[derive(Clone, Debug)]
 pub struct DayPoint { pub date: NaiveDate, pub seconds: i64, pub completed: i64 }
 #[derive(Clone, Debug)]
-pub struct CategoryStat { pub category: String, pub scheduled: i64, pub completed_scheduled: i64 }
-#[derive(Clone, Debug)]
-pub struct TopicProgress { pub category: String, pub title: String, pub scheduled: i64, pub completed_scheduled: i64 }
+pub struct CategoryStat { pub category: String, pub completed_scheduled: i64 }
 
 pub const CATEGORIES: [&str; 3] = ["theoretical", "technical", "soft_skills"];
 pub fn category_label(cat: &str) -> &str {
@@ -304,29 +301,19 @@ impl<'a> Repo<'a> {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
 
         // One grouped query for all categories instead of 3 per category.
-        let mut by_cat: std::collections::HashMap<String,(i64,i64)> = std::collections::HashMap::new();
+        let mut by_cat: std::collections::HashMap<String,i64> = std::collections::HashMap::new();
         {
             let mut stmt = self.con.prepare(
-                "SELECT t.category, COUNT(tk.id), COUNT(tk.id) FILTER (WHERE tk.status='completed')
+                "SELECT t.category, COUNT(tk.id) FILTER (WHERE tk.status='completed')
                  FROM topics t JOIN subtopics s ON s.topic_id=t.id
                  JOIN tasks tk ON tk.subtopic_id=s.id AND tk.task_date BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)
                  GROUP BY t.category")?;
-            let rows = stmt.query_map(params![s,e], |r| Ok((r.get::<_,String>(0)?, r.get::<_,i64>(1)?, r.get::<_,i64>(2)?)))?;
-            for r in rows { let (c,n,done)=r?; by_cat.insert(c,(n,done)); }
+            let rows = stmt.query_map(params![s,e], |r| Ok((r.get::<_,String>(0)?, r.get::<_,i64>(1)?)))?;
+            for r in rows { let (c,done)=r?; by_cat.insert(c,done); }
         }
         let mut category_stats = Vec::new();
         for cat in CATEGORIES {
-            let (scheduled, completed_scheduled) = by_cat.get(cat).copied().unwrap_or((0,0));
-            category_stats.push(CategoryStat { category: cat.to_string(), scheduled, completed_scheduled });
-        }
-
-        let mut topic_progress = Vec::new();
-        {
-            let mut stmt = self.con.prepare("SELECT t.category,t.title,COUNT(tk.id),COUNT(tk.id) FILTER (WHERE tk.status='completed')
-                FROM topics t JOIN subtopics s ON s.topic_id=t.id JOIN tasks tk ON tk.subtopic_id=s.id AND tk.task_date BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)
-                GROUP BY t.id,t.category,t.title ORDER BY t.title")?;
-            let rows = stmt.query_map(params![s,e], |r| Ok(TopicProgress{ category:r.get(0)?, title:r.get(1)?, scheduled:r.get(2)?, completed_scheduled:r.get(3)? }))?;
-            for r in rows { topic_progress.push(r?); }
+            category_stats.push(CategoryStat { category: cat.to_string(), completed_scheduled: by_cat.get(cat).copied().unwrap_or(0) });
         }
 
         // ONE query fetching today's tasks and overdue tasks together.
@@ -358,7 +345,7 @@ impl<'a> Repo<'a> {
             if done_days.contains(&cursor) { streak_days += 1; cursor -= Duration::days(1); } else { break; }
         }
 
-        Ok(DashboardStats { total_seconds, tasks_scheduled, completed_scheduled, completions_in_range, streak_days, overdue_count: overdue.len() as i64, series, category_stats, topic_progress, overdue, today_tasks })
+        Ok(DashboardStats { total_seconds, tasks_scheduled, completed_scheduled, completions_in_range, streak_days, overdue_count: overdue.len() as i64, series, category_stats, overdue, today_tasks })
     }
 }
 

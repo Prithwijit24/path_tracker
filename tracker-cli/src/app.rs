@@ -11,12 +11,12 @@ use crate::repo::{range_bounds, DashboardStats, Repo, Subtopic, Task, Topic, CAT
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page { Dashboard, Board, Detail }
 impl Page {
-    pub const ALL: [Page; 3] = [Page::Dashboard, Page::Board, Page::Detail];
+    pub const ALL: [Page; 2] = [Page::Dashboard, Page::Board];
     pub fn label(&self) -> &'static str {
         match self { Page::Dashboard => "Dashboard", Page::Board => "Board", Page::Detail => "Detail" }
     }
     pub fn key_hint(&self) -> &'static str {
-        match self { Page::Dashboard => "F1", Page::Board => "F2", Page::Detail => "F3" }
+        match self { Page::Dashboard => "F1", Page::Board => "F2", Page::Detail => "" }
     }
 }
 
@@ -52,6 +52,7 @@ pub enum ModalAction { Save, Cancel, Confirm, Deny, Close }
 /// Hit regions rebuilt every frame; cleared centrally by `ui::draw`.
 #[derive(Default)]
 pub struct Hitboxes {
+    pub sidebar_tabs: Vec<(Rect, Page)>,
     pub tabs: Vec<(Rect, Page)>,
     pub pause_btn: Rect,
     pub backup_btn: Rect,
@@ -208,12 +209,8 @@ impl App {
 
     fn cycle_page(&mut self, db: &Database, forward: bool) {
         let idx = Page::ALL.iter().position(|p| *p == self.page).unwrap_or(0);
-        for step in 1..=3 {
-            let next = if forward { (idx + step) % 3 } else { (idx + 3 - step) % 3 };
-            if Page::ALL[next] == Page::Detail && self.detail_topic.is_none() { continue; }
-            self.set_page(db, Page::ALL[next]);
-            return;
-        }
+        let next = if forward { (idx + 1) % 2 } else { (idx + 1) % 2 };
+        self.set_page(db, Page::ALL[next]);
     }
 
     // ---------- keyboard ----------
@@ -235,7 +232,6 @@ impl App {
             KeyCode::BackTab => self.cycle_page(db, false),
             KeyCode::F(1) => self.set_page(db, Page::Dashboard),
             KeyCode::F(2) => self.set_page(db, Page::Board),
-            KeyCode::F(3) => self.set_page(db, Page::Detail),
             KeyCode::Char('1') if self.page == Page::Dashboard => self.set_range(db, RangeKind::Daily),
             KeyCode::Char('2') if self.page == Page::Dashboard => self.set_range(db, RangeKind::Weekly),
             KeyCode::Char('3') if self.page == Page::Dashboard => self.set_range(db, RangeKind::Monthly),
@@ -537,7 +533,9 @@ impl App {
         }
         if self.modal.is_some() { return; }
 
-        for (r, page) in &hits.tabs { if in_rect(*r, col, row) { self.set_page(db, *page); return; } }
+        for (r, page) in hits.tabs.iter().chain(hits.sidebar_tabs.iter()) {
+            if in_rect(*r, col, row) { self.set_page(db, *page); return; }
+        }
         if in_rect(hits.pause_btn, col, row) { self.tracker.toggle_pause(); self.status = if self.tracker.paused { "Clock paused.".into() } else { "Clock resumed.".into() }; return; }
         if in_rect(hits.backup_btn, col, row) { self.do_backup(db); return; }
         for (r, rk) in &hits.range_tabs { if in_rect(*r, col, row) {

@@ -104,8 +104,10 @@ mod tests {
         Repo::new(&db.con).create_topic("technical", "Rust", "").unwrap();
         let mut app = App::new(&db).unwrap();
         let (text, hits) = render(&mut app, 100, 30);
-        assert!(text.contains("Dashboard") && text.contains("Board") && text.contains("Detail"));
-        assert_eq!(hits.tabs.len(), 3);
+        assert!(text.contains("Dashboard") && text.contains("Board"));
+        assert!(!text.contains("Detail"), "Detail tab should not appear in tab bar");
+        assert_eq!(hits.tabs.len(), 2);
+        assert_eq!(hits.sidebar_tabs.len(), 2);
         assert!(hits.range_tabs.len() == 5);
 
         // switch to Board via Tab; dashboard_dirty must stay false (no wasted query)
@@ -116,6 +118,16 @@ mod tests {
         let (_, hits2) = render(&mut app, 100, 30);
         assert!(hits2.range_tabs.is_empty(), "stale dashboard range hitboxes must be cleared on Board");
         assert!(!hits2.topic_cards.is_empty());
+
+        // Sidebar Board item is clickable
+        let board_rect = hits2.sidebar_tabs.iter().find(|(_, p)| *p == app::Page::Board).unwrap().0;
+        app.handle_mouse(&db, crossterm::event::MouseEvent {
+            kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            column: board_rect.x + 1,
+            row: board_rect.y,
+            modifiers: KeyModifiers::NONE,
+        }, &hits2);
+        assert_eq!(app.page, app::Page::Board);
 
         // Shift+Tab back to Dashboard
         app.handle_key(&db, crossterm::event::KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));

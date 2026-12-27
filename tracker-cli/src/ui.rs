@@ -4,7 +4,9 @@ use chrono::NaiveDate;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, List, ListItem, Paragraph, Wrap};
+use ratatui::widgets::canvas::Canvas;
+use ratatui::widgets::{BarGroup, Block, Borders, Clear, List, ListItem, Paragraph, Wrap};
+use ratatui::symbols;
 use ratatui::Frame;
 
 use crate::app::{App, Hitboxes, Modal, ModalAction, Page, RangeKind};
@@ -17,7 +19,7 @@ pub fn draw(f: &mut Frame, app: &mut App, hits: &mut Hitboxes) {
     f.render_widget(Block::default().style(theme::base()), f.area());
 
     let root = Layout::default().direction(Direction::Horizontal)
-        .constraints([Constraint::Length(26), Constraint::Min(45)]).split(f.area());
+        .constraints([Constraint::Length(28), Constraint::Min(45)]).split(f.area());
     draw_sidebar(f, app, hits, root[0]);
 
     let main = Layout::default().direction(Direction::Vertical)
@@ -40,8 +42,8 @@ fn draw_sidebar(f: &mut Frame, app: &App, hits: &mut Hitboxes, area: Rect) {
     let rows = Layout::default().direction(Direction::Vertical)
         .constraints([
             Constraint::Length(2),  // title
-            Constraint::Length(3),  // nav (Dashboard / Board)
-            Constraint::Length(13), // clock
+            Constraint::Length(2),  // nav (Dashboard / Board) — clickable
+            Constraint::Length(15), // clock
             Constraint::Length(3),  // pause + backup side by side
             Constraint::Min(1),     // footer
         ]).split(area);
@@ -58,9 +60,10 @@ fn draw_sidebar(f: &mut Frame, app: &App, hits: &mut Hitboxes, area: Rect) {
         ("Board", Page::Board, "F2"),
     ].iter().enumerate() {
         let active = app.page == *page || (*page == Page::Board && app.page == Page::Detail);
+        hits.sidebar_tabs.push((nav[i], *page));
         let line = Line::from(vec![
             Span::styled(format!(" {label:<10}"), if active { theme::active_pill() } else { Style::default().fg(theme::muted()) }),
-            Span::styled(format!(" {hint}"), Style::default().fg(theme::muted())),
+            Span::styled(format!(" {hint} "), Style::default().fg(theme::muted())),
         ]);
         f.render_widget(Paragraph::new(line).style(if active { theme::surface_alt() } else { theme::surface() }), nav[i]);
     }
@@ -96,14 +99,11 @@ fn draw_tabs(f: &mut Frame, app: &App, hits: &mut Hitboxes, area: Rect) {
     f.render_widget(block.clone(), area);
     let inner = block.inner(area);
     let cols = Layout::default().direction(Direction::Horizontal)
-        .constraints([Constraint::Ratio(1, 3); 3]).split(inner);
+        .constraints([Constraint::Ratio(1, 2); 2]).split(inner);
     for (i, page) in Page::ALL.iter().enumerate() {
-        let enabled = *page != Page::Detail || app.detail_topic.is_some();
         hits.tabs.push((cols[i], *page));
-        let active = app.page == *page;
-        let style = if active { theme::active_pill() }
-            else if enabled { theme::inactive_pill() }
-            else { Style::default().bg(theme::panel()).fg(theme::border()) };
+        let active = app.page == *page || (*page == Page::Board && app.page == Page::Detail);
+        let style = if active { theme::active_pill() } else { theme::inactive_pill() };
         let label = format!(" {}  {}", page.label(), page.key_hint());
         f.render_widget(Paragraph::new(label).style(style).alignment(Alignment::Center), cols[i]);
     }
@@ -175,106 +175,125 @@ fn draw_dashboard(f: &mut Frame, app: &App, hits: &mut Hitboxes, area: Rect) {
         ]).block(block), kpis[i]);
     }
 
-    let bottom = Layout::default().direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(62), Constraint::Percentage(38)]).split(rows[2]);
-    draw_charts(f, app, bottom[0]);
-    draw_lists(f, app, bottom[1]);
+    draw_charts(f, app, rows[2]);
 }
 
-fn bar_lines(series: &[(String, i64)], title: &str, color: ratatui::style::Color, width: usize) -> Vec<Line<'static>> {
-    let mut out = Vec::new();
-    let maxv = series.iter().map(|(_, v)| *v).max().unwrap_or(1).max(1);
-    out.push(Line::from(Span::styled(title.to_string(), Style::default().fg(theme::muted()))));
-    for (label, v) in series.iter() {
-        let n = ((*v as f64 / maxv as f64) * width as f64).round() as usize;
-        out.push(Line::from(vec![
-            Span::styled(format!("{label:>9} "), Style::default().fg(theme::muted())),
-            Span::styled("█".repeat(n), Style::default().fg(color)),
-            Span::styled("░".repeat(width.saturating_sub(n)), Style::default().fg(theme::border_soft())),
-            Span::styled(format!(" {v}"), Style::default().fg(theme::text())),
+fn vertical_bars(f: &mut Frame, area: Rect, title: &str, data: Vec<(String, u64)>, color: ratatui::style::Color) {
+    use ratatui::widgets::{Bar, BarChart};
+    let bars: Vec<Bar> = data.iter().map(|(label, val)| {
+        Bar::default().value(*val).label(Line::from(label.clone()))
+            .style(Style::default().fg(color))
+            .value_style(Style::default().fg(color).bg(color))
+    }).collect();
+    let chart = BarChart::default()
+        .block(chart_block(title, color))
+        .bar_width(3)
+        .bar_gap(1)
+        .data(BarGroup::default().bars(&bars))
+        .max(data.iter().map(|(_, v)| *v).max().unwrap_or(1).max(1));
+    f.render_widget(chart, area);
+}
+
+fn draw_donut(f: &mut Frame, area: Rect, app: &App) {
+    let block = chart_block(" Category share ", theme::text());
+    f.render_widget(block.clone(), area);
+    let inner = block.inner(area);
+    if inner.height < 3 || inner.width < 10 { return; }
+    let cols = Layout::default().direction(Direction::Horizontal)
+        .constraints([Constraint::Length((inner.width / 2).min(11)), Constraint::Min(1)]).split(inner);
+    let vals: Vec<(String, i64, ratatui::style::Color)> = app.dashboard.category_stats.iter()
+        .map(|c| (match c.category.as_str() { "theoretical" => "Theor", "technical" => "Techn", _ => "Soft" }.to_string(), c.completed_scheduled, theme::cat_color(&c.category)))
+        .collect();
+    let vals_for_legend = vals.clone();
+    let total: i64 = vals.iter().map(|(_, v, _)| *v).sum();
+    let w = cols[0].width as f64;
+    let h = (cols[0].height * 2) as f64;
+    let cx = (w - 1.0) / 2.0;
+    let cy = (h - 1.0) / 2.0;
+    let r = ((w.min(h) - 1.0) / 2.0).max(2.0);
+    let canvas = Canvas::default()
+        .background_color(theme::panel())
+        .marker(symbols::Marker::Braille)
+        .x_bounds([0.0, w - 1.0])
+        .y_bounds([0.0, h - 1.0])
+        .paint(move |ctx| {
+            use ratatui::widgets::canvas::Points;
+            if total == 0 {
+                for d in 0..360 {
+                    let a = (d as f64).to_radians();
+                    ctx.draw(&Points { coords: &[(cx + r * a.cos(), cy + r * a.sin())], color: theme::border() });
+                }
+                return;
+            }
+            let mut start = 0.0f64;
+            for (_, v, color) in &vals {
+                let span = 360.0 * (*v as f64 / total as f64);
+                let mut coords = Vec::new();
+                let mut d = start;
+                while d < start + span {
+                    let a = d.to_radians();
+                    coords.push((cx + r * a.cos(), cy + r * a.sin()));
+                    coords.push((cx + (r - 0.6).max(1.0) * a.cos(), cy + (r - 0.6).max(1.0) * a.sin()));
+                    d += 1.0;
+                }
+                ctx.draw(&Points { coords: &coords, color: *color });
+                start += span;
+            }
+        });
+    f.render_widget(canvas, cols[0]);
+    let mut legend = Vec::new();
+    for (label, v, color) in &vals_for_legend {
+        legend.push(Line::from(vec![
+            Span::styled(format!("● {label:<5}"), Style::default().fg(*color).add_modifier(Modifier::BOLD)),
+            Span::styled(v.to_string(), Style::default().fg(theme::muted())),
         ]));
     }
-    out
+    f.render_widget(Paragraph::new(legend).wrap(Wrap { trim: true }), cols[1]);
 }
 
-fn draw_charts(f: &mut Frame, app: &App, area: Rect) {
+fn draw_spark_panel(f: &mut Frame, area: Rect, app: &App) {
+    use ratatui::widgets::Sparkline;
+    let block = chart_block(" Focus trend ", theme::accent());
+    f.render_widget(block.clone(), area);
+    let inner = block.inner(area);
+    if inner.height < 2 || inner.width < 4 { return; }
     let rows = Layout::default().direction(Direction::Vertical)
-        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)]).split(area);
-    let top = Layout::default().direction(Direction::Horizontal)
-        .constraints([Constraint::Ratio(1, 2), Constraint::Ratio(1, 2)]).split(rows[0]);
-
-    let max_bars = top[0].height.saturating_sub(3).max(1) as usize;
-    let comp = bucket_completions(&app.dashboard.series, max_bars);
-    f.render_widget(Paragraph::new(bar_lines(&comp, "Tasks completed", theme::good(), 14))
-        .block(chart_block(" Completions ", theme::good())), top[0]);
-    let time = bucket_series(&app.dashboard.series, max_bars);
-    f.render_widget(Paragraph::new(bar_lines(&time, "Focused time", theme::accent(), 14))
-        .block(chart_block(" Focused time ", theme::accent())), top[1]);
-
-    let bottom = Layout::default().direction(Direction::Horizontal)
-        .constraints([Constraint::Ratio(1, 2), Constraint::Ratio(1, 2)]).split(rows[1]);
-    let mut cat_lines = Vec::new();
-    for c in app.dashboard.category_stats.iter().take(bottom[0].height.saturating_sub(2) as usize) {
-        let pct = if c.scheduled > 0 { (c.completed_scheduled * 100) / c.scheduled } else { 0 };
-        let n = (pct as usize / 5).min(20);
-        let col = theme::cat_color(&c.category);
-        cat_lines.push(Line::from(vec![
-            Span::styled(format!("{:<12}", category_label(&c.category)), Style::default().fg(col).add_modifier(Modifier::BOLD)),
-            Span::styled("█".repeat(n), Style::default().fg(col)),
-            Span::styled("░".repeat(20 - n), Style::default().fg(theme::border_soft())),
-            Span::styled(format!(" {}/{}", c.completed_scheduled, c.scheduled), Style::default().fg(theme::muted())),
-        ]));
-    }
-    f.render_widget(Paragraph::new(cat_lines).block(chart_block(" Category progress ", theme::text())), bottom[0]);
-
-    let mut tp_lines = Vec::new();
-    if app.dashboard.topic_progress.is_empty() {
-        tp_lines.push(Line::from(Span::styled("No scheduled tasks in this range.", Style::default().fg(theme::muted()))));
-    }
-    let title_w = (bottom[1].width.saturating_sub(12) as usize).min(18);
-    for tp in app.dashboard.topic_progress.iter().take(bottom[1].height.saturating_sub(2) as usize) {
-        let pct = if tp.scheduled > 0 { (tp.completed_scheduled * 100) / tp.scheduled } else { 0 };
-        let n = ((pct as usize * 2) / 100).min(2);
-        let name: String = tp.title.chars().take(title_w).collect();
-        tp_lines.push(Line::from(vec![
-            Span::styled(format!("{name:<width$} {pct:>3}%", width = title_w), Style::default().fg(theme::cat_color(&tp.category))),
-            Span::styled(format!(" █{}░{}", "█".repeat(n), "░".repeat(1 - n)), Style::default().fg(theme::cat_color(&tp.category))),
-        ]));
-    }
-    f.render_widget(Paragraph::new(tp_lines).wrap(Wrap { trim: true })
-        .block(chart_block(" Topic progress ", theme::text())), bottom[1]);
+        .constraints([Constraint::Min(2), Constraint::Length(1)]).split(inner);
+    let data: Vec<u64> = app.dashboard.series.iter().map(|p| p.seconds.max(0) as u64).collect();
+    let spark = Sparkline::default()
+        .data(&data)
+        .max(data.iter().copied().max().unwrap_or(1).max(1))
+        .style(Style::default().fg(theme::accent()));
+    f.render_widget(spark, rows[0]);
+    let (s, e) = app.current_range();
+    f.render_widget(Paragraph::new(Span::styled(
+        format!(" {}→{} · {} active", s.format("%d"), e.format("%d %b"),
+            app.dashboard.series.iter().filter(|p| p.seconds > 0).count()),
+        Style::default().fg(theme::muted()))), rows[1]);
 }
 
-fn chart_block(title: &str, title_color: ratatui::style::Color) -> Block<'static> {
-    Block::default().borders(Borders::ALL)
-        .border_style(Style::default().fg(theme::border_soft()))
-        .style(theme::surface())
-        .title(Span::styled(title.to_string(), Style::default().fg(title_color).add_modifier(Modifier::BOLD)))
-}
-
-fn draw_lists(f: &mut Frame, app: &App, area: Rect) {
+fn draw_compact_lists(f: &mut Frame, area: Rect, app: &App) {
     let rows = Layout::default().direction(Direction::Vertical)
         .constraints([Constraint::Ratio(1, 2), Constraint::Ratio(1, 2)]).split(area);
     let mut today = Vec::new();
     if app.dashboard.today_tasks.is_empty() {
-        today.push(Line::from(Span::styled("Nothing scheduled for today.", Style::default().fg(theme::muted()))));
+        today.push(Line::from(Span::styled("Nothing today.", Style::default().fg(theme::muted()))));
     }
-    for t in app.dashboard.today_tasks.iter().take(12) {
+    for t in app.dashboard.today_tasks.iter().take(rows[0].height.saturating_sub(2) as usize) {
         let (mark, color) = if t.status == "completed" { ("✓", theme::good()) } else { ("○", theme::muted()) };
-        let title: String = t.title.chars().take(20).collect();
+        let title: String = t.title.chars().take(18).collect();
         today.push(Line::from(vec![
             Span::styled(format!("{mark} "), Style::default().fg(color)),
             Span::styled(title, Style::default().fg(theme::text())),
         ]));
     }
-    f.render_widget(Paragraph::new(today).wrap(Wrap { trim: true })
-        .block(chart_block(" Today ", theme::accent())), rows[0]);
+    f.render_widget(Paragraph::new(today).block(chart_block(" Today ", theme::accent())), rows[0]);
 
     let mut overdue = Vec::new();
     if app.dashboard.overdue.is_empty() {
-        overdue.push(Line::from(Span::styled("No overdue tasks.", Style::default().fg(theme::good()))));
+        overdue.push(Line::from(Span::styled("No overdue.", Style::default().fg(theme::good()))));
     }
-    for t in app.dashboard.overdue.iter().take(12) {
+    for t in app.dashboard.overdue.iter().take(rows[1].height.saturating_sub(2) as usize) {
         let title: String = t.title.chars().take(13).collect();
         overdue.push(Line::from(vec![
             Span::styled("! ", Style::default().fg(theme::bad()).add_modifier(Modifier::BOLD)),
@@ -282,8 +301,40 @@ fn draw_lists(f: &mut Frame, app: &App, area: Rect) {
             Span::styled(format!(" {}", t.task_date.format("%d %b")), Style::default().fg(theme::muted())),
         ]));
     }
-    f.render_widget(Paragraph::new(overdue).wrap(Wrap { trim: true })
-        .block(chart_block(" Overdue ", theme::bad())), rows[1]);
+    f.render_widget(Paragraph::new(overdue).block(chart_block(" Overdue ", theme::bad())), rows[1]);
+}
+
+fn draw_charts(f: &mut Frame, app: &App, area: Rect) {
+    let rows = Layout::default().direction(Direction::Vertical)
+        .constraints([Constraint::Percentage(52), Constraint::Percentage(48)]).split(area);
+
+    let top = Layout::default().direction(Direction::Horizontal)
+        .constraints([Constraint::Ratio(1, 2), Constraint::Ratio(1, 2)]).split(rows[0]);
+    let max_bars = top[0].height.saturating_sub(4).min(10).max(1) as usize;
+    let comp: Vec<(String, u64)> = bucket_completions(&app.dashboard.series, max_bars).into_iter()
+        .map(|(l, v)| (short_label(&l), v.max(0) as u64)).collect();
+    vertical_bars(f, top[0], " Completions ", comp, theme::good());
+    let time: Vec<(String, u64)> = bucket_series(&app.dashboard.series, max_bars).into_iter()
+        .map(|(l, v)| (short_label(&l), (v / 60).max(0) as u64)).collect();
+    vertical_bars(f, top[1], " Focused minutes ", time, theme::accent());
+
+    let bottom = Layout::default().direction(Direction::Horizontal)
+        .constraints([Constraint::Ratio(1, 3), Constraint::Ratio(1, 3), Constraint::Ratio(1, 3)]).split(rows[1]);
+    draw_donut(f, bottom[0], app);
+    draw_spark_panel(f, bottom[1], app);
+    draw_compact_lists(f, bottom[2], app);
+}
+
+fn short_label(label: &str) -> String {
+    // "28 Dec" -> "28", "Dec 2026" -> "Dec"
+    label.split_whitespace().next().unwrap_or(label).to_string()
+}
+
+fn chart_block(title: &str, title_color: ratatui::style::Color) -> Block<'static> {
+    Block::default().borders(Borders::ALL)
+        .border_style(Style::default().fg(theme::border_soft()))
+        .style(theme::surface())
+        .title(Span::styled(title.to_string(), Style::default().fg(title_color).add_modifier(Modifier::BOLD)))
 }
 
 // ---------- board ----------
@@ -482,7 +533,7 @@ fn draw_detail(f: &mut Frame, app: &mut App, hits: &mut Hitboxes, area: Rect) {
 fn modal_parts(modal: &Modal) -> (String, Vec<Line<'static>>, &'static str, &'static str) {
     match modal {
         Modal::Help => ("Help".into(), vec![
-            Line::from("Tabs: Tab / Shift+Tab cycle · F1 Dashboard · F2 Board · F3 Detail"),
+            Line::from("Views: Tab / Shift+Tab cycle · F1 Dashboard · F2 Board · Esc back from Detail"),
             Line::from("Mouse: click tabs, range buttons, cards, [ ], [edit], [del]"),
             Line::from("Dashboard: 1-5 range, h/l change range, r refresh, Enter → Board"),
             Line::from("Board: h/l column, j/k topic, Enter open, a add, e edit, d delete"),

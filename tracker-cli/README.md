@@ -11,7 +11,7 @@ cargo run
 
 ## Controls
 
-- Tabs: `Tab` / `Shift+Tab` cycle · `F1` Dashboard · `F2` Board · `F3` Detail · `Esc` Detail → Board
+- Views: click sidebar or top bar (`Tab` / `Shift+Tab` cycle, `F1` Dashboard, `F2` Board, `Esc` Detail → Board)
 - Mouse: click tabs, range buttons, cards, `[ ]`, `[edit]`, `[del]`, modal buttons
 - Dashboard: `1-5` range (Dashboard only), `h/l` change range, `r` refresh, `Enter` → Board
 - Board: `h/l` column, `j/k` topic, `Enter` open, `a` add, `e` edit, `d` delete
