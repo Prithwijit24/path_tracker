@@ -1,0 +1,12 @@
+[package]
+name = "path_tracker_cli"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1"
+chrono = { version = "0.4", features = ["clock"] }
+crossterm = "0.28"
+duckdb = { version = "1.2", features = ["bundled"] }
+ratatui = "0.29"
+uuid = { version = "1", features = ["v4"] }
