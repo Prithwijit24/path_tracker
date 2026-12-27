@@ -52,7 +52,6 @@ pub enum ModalAction { Save, Cancel, Confirm, Deny, Close }
 /// Hit regions rebuilt every frame; cleared centrally by `ui::draw`.
 #[derive(Default)]
 pub struct Hitboxes {
-    pub sidebar_tabs: Vec<(Rect, Page)>,
     pub tabs: Vec<(Rect, Page)>,
     pub pause_btn: Rect,
     pub backup_btn: Rect,
@@ -533,7 +532,7 @@ impl App {
         }
         if self.modal.is_some() { return; }
 
-        for (r, page) in hits.tabs.iter().chain(hits.sidebar_tabs.iter()) {
+        for (r, page) in &hits.tabs {
             if in_rect(*r, col, row) { self.set_page(db, *page); return; }
         }
         if in_rect(hits.pause_btn, col, row) { self.tracker.toggle_pause(); self.status = if self.tracker.paused { "Clock paused.".into() } else { "Clock resumed.".into() }; return; }
