@@ -17,10 +17,8 @@ pub struct Topic {
 #[derive(Clone, Debug)]
 pub struct Subtopic {
     pub id: String,
-    pub topic_id: String,
     pub title: String,
     pub description: String,
-    pub sort_order: i64,
     pub task_total: i64,
     pub task_completed: i64,
 }
@@ -28,16 +26,10 @@ pub struct Subtopic {
 #[derive(Clone, Debug)]
 pub struct Task {
     pub id: String,
-    pub subtopic_id: String,
     pub title: String,
     pub notes: String,
     pub task_date: NaiveDate,
     pub status: String,
-    pub completed_at: Option<NaiveDateTime>,
-    pub subtopic_title: String,
-    pub topic_id: String,
-    pub topic_title: String,
-    pub category: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -56,9 +48,9 @@ pub struct DashboardStats {
 }
 
 #[derive(Clone, Debug)]
-pub struct DayPoint { pub date: NaiveDate, pub seconds: i64, pub completed: i64, pub scheduled: i64 }
+pub struct DayPoint { pub date: NaiveDate, pub seconds: i64, pub completed: i64 }
 #[derive(Clone, Debug)]
-pub struct CategoryStat { pub category: String, pub scheduled: i64, pub completed_scheduled: i64, pub completions: i64 }
+pub struct CategoryStat { pub category: String, pub scheduled: i64, pub completed_scheduled: i64 }
 #[derive(Clone, Debug)]
 pub struct TopicProgress { pub category: String, pub title: String, pub scheduled: i64, pub completed_scheduled: i64 }
 
@@ -74,7 +66,6 @@ fn clean_title(s: &str) -> Result<String> {
     if t.is_empty() { bail!("Title cannot be empty."); }
     Ok(t)
 }
-fn parse_date(s: &str) -> Result<NaiveDate> { Ok(NaiveDate::parse_from_str(s, "%Y-%m-%d")?) }
 fn parse_dt(s: &str) -> Result<NaiveDateTime> {
     NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S")
         .or_else(|_| NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S"))
@@ -180,7 +171,7 @@ impl<'a> Repo<'a> {
             (SELECT COUNT(*) FROM tasks tk WHERE tk.subtopic_id=s.id),
             (SELECT COUNT(*) FROM tasks tk WHERE tk.subtopic_id=s.id AND tk.status='completed')
             FROM subtopics s WHERE s.topic_id=? ORDER BY s.sort_order,s.created_at")?;
-        let rows = stmt.query_map([topic_id], |r| Ok(Subtopic{ id:r.get(0)?, topic_id:r.get(1)?, title:r.get(2)?, description:r.get(3)?, sort_order:r.get(4)?, task_total:r.get(5)?, task_completed:r.get(6)? }))?;
+        let rows = stmt.query_map([topic_id], |r| Ok(Subtopic{ id:r.get(0)?, title:r.get(2)?, description:r.get(3)?, task_total:r.get(5)?, task_completed:r.get(6)? }))?;
         let mut out = Vec::new(); for r in rows { out.push(r?); } Ok(out)
     }
     pub fn update_subtopic(&self, id: &str, title: &str, description: &str) -> Result<()> {
@@ -197,13 +188,10 @@ impl<'a> Repo<'a> {
     // ---------- tasks ----------
     fn map_task_row(r: &duckdb::Row<'_>) -> duckdb::Result<Task> {
         let date_s: String = r.get(4)?;
-        let completed_s: Option<String> = r.get(6)?;
         Ok(Task {
-            id:r.get(0)?, subtopic_id:r.get(1)?, title:r.get(2)?, notes:r.get(3)?,
+            id:r.get(0)?, title:r.get(2)?, notes:r.get(3)?,
             task_date: NaiveDate::parse_from_str(&date_s, "%Y-%m-%d").unwrap_or_else(|_| Local::now().date_naive()),
             status:r.get(5)?,
-            completed_at: completed_s.and_then(|s| NaiveDateTime::parse_from_str(&s, "%Y-%m-%d %H:%M:%S").ok()),
-            subtopic_title:r.get(7)?, topic_id:r.get(8)?, topic_title:r.get(9)?, category:r.get(10)?,
         })
     }
     const TASK_SELECT: &'static str = "SELECT tk.id,tk.subtopic_id,tk.title,tk.notes,CAST(tk.task_date AS VARCHAR),tk.status,CAST(tk.completed_at AS VARCHAR),s.title,s.topic_id,t.title,t.category
@@ -260,12 +248,6 @@ impl<'a> Repo<'a> {
             params![id, now.date().format("%Y-%m-%d").to_string(), now.format("%Y-%m-%d %H:%M:%S").to_string()])?;
         Ok(id)
     }
-    pub fn heartbeat_session(&self, session_id: &str, add_seconds: i64) -> Result<()> {
-        if add_seconds > 0 {
-            self.con.execute("UPDATE usage_sessions SET seconds=seconds+? WHERE id=? AND ended_at IS NULL", params![add_seconds, session_id])?;
-        }
-        Ok(())
-    }
     pub fn close_session(&self, session_id: &str) -> Result<()> {
         self.con.execute("UPDATE usage_sessions SET ended_at=? WHERE id=? AND ended_at IS NULL", params![now_str(), session_id])?;
         Ok(())
@@ -288,27 +270,54 @@ impl<'a> Repo<'a> {
     pub fn dashboard_stats(&self, start: NaiveDate, end: NaiveDate) -> Result<DashboardStats> {
         let today = today();
         let (s,e) = (start.format("%Y-%m-%d").to_string(), end.format("%Y-%m-%d").to_string());
+
+        // ONE UNION ALL query for daily usage + daily completions across the whole range.
+        let mut usage_by_day: std::collections::HashMap<String,i64> = std::collections::HashMap::new();
+        let mut completions_by_day: std::collections::HashMap<String,i64> = std::collections::HashMap::new();
+        {
+            let mut stmt = self.con.prepare(
+                "SELECT 'u' AS k, CAST(usage_date AS VARCHAR) AS d, total_seconds AS v                  FROM daily_usage WHERE usage_date BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)                  UNION ALL                  SELECT 'c', CAST(CAST(completed_at AS DATE) AS VARCHAR), COUNT(*)                  FROM tasks WHERE completed_at IS NOT NULL                  AND CAST(completed_at AS DATE) BETWEEN CAST(? AS DATE) AND CAST(? AS DATE) GROUP BY 2")?;
+            let rows = stmt.query_map(params![s,e,s,e], |r| Ok((r.get::<_,String>(0)?, r.get::<_,String>(1)?, r.get::<_,i64>(2)?)))?;
+            for r in rows {
+                let (k,d,v) = r?;
+                if k == "u" { usage_by_day.insert(d,v); } else { completions_by_day.insert(d,v); }
+            }
+        }
         let mut series = Vec::new();
         let mut d = start;
         while d <= end {
             let ds = d.format("%Y-%m-%d").to_string();
-            let seconds: i64 = self.con.query_row("SELECT COALESCE(SUM(total_seconds),0) FROM daily_usage WHERE usage_date=?", [&ds], |r| r.get(0)).unwrap_or(0);
-            let completed: i64 = self.con.query_row("SELECT COUNT(*) FROM tasks WHERE completed_at IS NOT NULL AND CAST(completed_at AS DATE)=CAST(? AS DATE)", [&ds], |r| r.get(0)).unwrap_or(0);
-            let scheduled: i64 = self.con.query_row("SELECT COUNT(*) FROM tasks WHERE task_date=CAST(? AS DATE)", [&ds], |r| r.get(0)).unwrap_or(0);
-            series.push(DayPoint{ date:d, seconds, completed, scheduled });
+            series.push(DayPoint {
+                date: d,
+                seconds: usage_by_day.get(&ds).copied().unwrap_or(0),
+                completed: completions_by_day.get(&ds).copied().unwrap_or(0),
+            });
             d += Duration::days(1);
         }
         let total_seconds = series.iter().map(|p| p.seconds).sum();
-        let tasks_scheduled: i64 = self.con.query_row("SELECT COUNT(*) FROM tasks WHERE task_date BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)", params![s,e], |r| r.get(0)).unwrap_or(0);
-        let completed_scheduled: i64 = self.con.query_row("SELECT COUNT(*) FROM tasks WHERE task_date BETWEEN CAST(? AS DATE) AND CAST(? AS DATE) AND status='completed'", params![s,e], |r| r.get(0)).unwrap_or(0);
-        let completions_in_range: i64 = self.con.query_row("SELECT COUNT(*) FROM tasks WHERE completed_at IS NOT NULL AND CAST(completed_at AS DATE) BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)", params![s,e], |r| r.get(0)).unwrap_or(0);
 
+        let (tasks_scheduled, completed_scheduled, completions_in_range): (i64,i64,i64) = self.con.query_row(
+            "SELECT COUNT(*), COUNT(*) FILTER (WHERE status='completed'),
+                    COUNT(*) FILTER (WHERE completed_at IS NOT NULL AND CAST(completed_at AS DATE) BETWEEN CAST(? AS DATE) AND CAST(? AS DATE))
+             FROM tasks WHERE task_date BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)",
+            params![s,e,s,e],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+
+        // One grouped query for all categories instead of 3 per category.
+        let mut by_cat: std::collections::HashMap<String,(i64,i64)> = std::collections::HashMap::new();
+        {
+            let mut stmt = self.con.prepare(
+                "SELECT t.category, COUNT(tk.id), COUNT(tk.id) FILTER (WHERE tk.status='completed')
+                 FROM topics t JOIN subtopics s ON s.topic_id=t.id
+                 JOIN tasks tk ON tk.subtopic_id=s.id AND tk.task_date BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)
+                 GROUP BY t.category")?;
+            let rows = stmt.query_map(params![s,e], |r| Ok((r.get::<_,String>(0)?, r.get::<_,i64>(1)?, r.get::<_,i64>(2)?)))?;
+            for r in rows { let (c,n,done)=r?; by_cat.insert(c,(n,done)); }
+        }
         let mut category_stats = Vec::new();
         for cat in CATEGORIES {
-            let scheduled: i64 = self.con.query_row("SELECT COUNT(*) FROM tasks tk JOIN subtopics s ON s.id=tk.subtopic_id JOIN topics t ON t.id=s.topic_id WHERE t.category=? AND tk.task_date BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)", params![cat,s,e], |r| r.get(0)).unwrap_or(0);
-            let cs: i64 = self.con.query_row("SELECT COUNT(*) FROM tasks tk JOIN subtopics s ON s.id=tk.subtopic_id JOIN topics t ON t.id=s.topic_id WHERE t.category=? AND tk.task_date BETWEEN CAST(? AS DATE) AND CAST(? AS DATE) AND tk.status='completed'", params![cat,s,e], |r| r.get(0)).unwrap_or(0);
-            let comp: i64 = self.con.query_row("SELECT COUNT(*) FROM tasks tk JOIN subtopics s ON s.id=tk.subtopic_id JOIN topics t ON t.id=s.topic_id WHERE t.category=? AND tk.completed_at IS NOT NULL AND CAST(tk.completed_at AS DATE) BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)", params![cat,s,e], |r| r.get(0)).unwrap_or(0);
-            category_stats.push(CategoryStat{ category:cat.to_string(), scheduled, completed_scheduled:cs, completions:comp });
+            let (scheduled, completed_scheduled) = by_cat.get(cat).copied().unwrap_or((0,0));
+            category_stats.push(CategoryStat { category: cat.to_string(), scheduled, completed_scheduled });
         }
 
         let mut topic_progress = Vec::new();
@@ -320,23 +329,26 @@ impl<'a> Repo<'a> {
             for r in rows { topic_progress.push(r?); }
         }
 
+        // ONE query fetching today's tasks and overdue tasks together.
         let mut overdue = Vec::new();
-        {
-            let q = format!("{} WHERE tk.status='pending' AND tk.task_date < CAST(? AS DATE) ORDER BY tk.task_date LIMIT 30", Self::TASK_SELECT);
-            let mut stmt = self.con.prepare(&q)?;
-            let rows = stmt.query_map([today.format("%Y-%m-%d").to_string()], Self::map_task_row)?;
-            for r in rows { overdue.push(r?); }
-        }
         let mut today_tasks = Vec::new();
         {
-            let q = format!("{} WHERE tk.task_date=CAST(? AS DATE) ORDER BY tk.created_at", Self::TASK_SELECT);
+            let td = today.format("%Y-%m-%d").to_string();
+            let select_bucket = Self::TASK_SELECT.replace(
+                " FROM tasks tk",
+                ", CASE WHEN tk.task_date=CAST(? AS DATE) THEN 'today' ELSE 'overdue' END FROM tasks tk");
+            let q = format!("{} WHERE tk.task_date=CAST(? AS DATE) OR (tk.status='pending' AND tk.task_date<CAST(? AS DATE)) ORDER BY tk.task_date, tk.created_at", select_bucket);
             let mut stmt = self.con.prepare(&q)?;
-            let rows = stmt.query_map([today.format("%Y-%m-%d").to_string()], Self::map_task_row)?;
-            for r in rows { today_tasks.push(r?); }
+            let rows = stmt.query_map(params![td,td,td], |r| Ok((Self::map_task_row(r)?, r.get::<_,String>(11)?)))?;
+            for r in rows {
+                let (task, bucket) = r?;
+                if bucket == "today" { today_tasks.push(task); } else { overdue.push(task); }
+            }
+            overdue.truncate(30);
         }
 
         // streak: consecutive days ending today/yesterday with any completion
-        let mut stmt = self.con.prepare("SELECT DISTINCT CAST(completed_at AS DATE) AS d FROM tasks WHERE completed_at IS NOT NULL ORDER BY d DESC LIMIT 400")?;
+        let mut stmt = self.con.prepare("SELECT DISTINCT CAST(CAST(completed_at AS DATE) AS VARCHAR) AS d FROM tasks WHERE completed_at IS NOT NULL ORDER BY d DESC LIMIT 400")?;
         let mut done_days: Vec<NaiveDate> = Vec::new();
         let rows = stmt.query_map([], |r| { let s:String=r.get(0)?; Ok(NaiveDate::parse_from_str(&s, "%Y-%m-%d").unwrap_or(today)) })?;
         for r in rows { done_days.push(r?); }
@@ -348,4 +360,29 @@ impl<'a> Repo<'a> {
 
         Ok(DashboardStats { total_seconds, tasks_scheduled, completed_scheduled, completions_in_range, streak_days, overdue_count: overdue.len() as i64, series, category_stats, topic_progress, overdue, today_tasks })
     }
+}
+
+/// Downsample a daily series into at most `max_buckets` labelled bars.
+pub fn bucket_series(series: &[DayPoint], max_buckets: usize) -> Vec<(String, i64)> {
+    if series.is_empty() { return Vec::new(); }
+    if series.len() <= max_buckets {
+        return series.iter().map(|p| (p.date.format("%d %b").to_string(), p.seconds)).collect();
+    }
+    let chunk = (series.len() + max_buckets - 1) / max_buckets;
+    series.chunks(chunk).map(|c| {
+        let label = if c.len() >= 28 { c[0].date.format("%b %Y").to_string() } else { c[0].date.format("%d %b").to_string() };
+        (label, c.iter().map(|p| p.seconds).sum())
+    }).collect()
+}
+
+pub fn bucket_completions(series: &[DayPoint], max_buckets: usize) -> Vec<(String, i64)> {
+    if series.is_empty() { return Vec::new(); }
+    if series.len() <= max_buckets {
+        return series.iter().map(|p| (p.date.format("%d %b").to_string(), p.completed)).collect();
+    }
+    let chunk = (series.len() + max_buckets - 1) / max_buckets;
+    series.chunks(chunk).map(|c| {
+        let label = if c.len() >= 28 { c[0].date.format("%b %Y").to_string() } else { c[0].date.format("%d %b").to_string() };
+        (label, c.iter().map(|p| p.completed).sum())
+    }).collect()
 }

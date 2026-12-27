@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use chrono::{Datelike, Local};
+use chrono::Local;
 use duckdb::Connection;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -147,14 +147,19 @@ fn recover(path: &Path, backups_dir: &Path, err: &anyhow::Error) -> Result<(Conn
         }
     }
     if let Some(backup) = latest_backup(backups_dir) {
-        fs::copy(&backup, path).with_context(|| format!("restore backup {}", backup.display()))?;
-        let con = Connection::open(path).context("open restored db")?;
-        migrate(&con)?;
-        return Ok((con, format!("Data file was unreadable ({}). Restored from backup {}.", err, backup.file_name().unwrap_or_default().to_string_lossy())));
+        if fs::copy(&backup, path).is_ok() {
+            if let Ok(con) = Connection::open(path) {
+                if migrate(&con).is_ok() {
+                    return Ok((con, format!("Data file was unreadable ({}). Restored from backup {}.", err, backup.file_name().unwrap_or_default().to_string_lossy())));
+                }
+            }
+        }
+        // Backup was also unusable: fall through to a fresh DB.
+        let _ = fs::remove_file(path);
     }
     let con = Connection::open(path).context("open fresh db after corruption")?;
     migrate(&con)?;
-    Ok((con, format!("Data file was unreadable ({err}) and no backup existed. Started fresh; corrupt file preserved.")))
+    Ok((con, format!("Data file was unreadable ({err}); backup was unavailable or also unreadable. Started fresh; corrupt file preserved.")))
 }
 
 fn latest_backup(dir: &Path) -> Option<PathBuf> {

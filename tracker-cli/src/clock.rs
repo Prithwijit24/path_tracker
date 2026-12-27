@@ -1,13 +1,23 @@
-use chrono::{Local, NaiveDate, NaiveDateTime, Timelike};
+//! Elapsed-time tracking (pure, testable) + proper analog clock rendering.
+
+use chrono::{Local, NaiveDate, NaiveDateTime};
+use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::canvas::Canvas;
+use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::{Frame, symbols};
 use std::collections::BTreeMap;
+
+use crate::theme;
 
 #[derive(Clone, Debug)]
 pub struct UsageTracker {
     pub paused: bool,
     last: NaiveDateTime,
     launch_day: NaiveDate,
-    base_today: i64,          // DB value at launch for launch_day
-    pending: BTreeMap<NaiveDate, i64>, // not-yet-flushed seconds by day
+    base_today: i64,
+    pending: BTreeMap<NaiveDate, i64>,
     pub session_seconds: i64,
 }
 
@@ -25,12 +35,20 @@ impl UsageTracker {
     }
 
     pub fn tick(&mut self, now: NaiveDateTime) {
-        if self.paused { self.last = now; return; }
+        if self.paused {
+            self.last = now;
+            return;
+        }
         let mut delta = (now - self.last).num_seconds();
-        if delta <= 0 { self.last = now; return; }
+        if delta <= 0 {
+            self.last = now;
+            return;
+        }
         let mut cursor = self.last;
         while delta > 0 {
-            let next_midnight = (cursor.date() + chrono::Duration::days(1)).and_hms_opt(0,0,0).unwrap();
+            let next_midnight = (cursor.date() + chrono::Duration::days(1))
+                .and_hms_opt(0, 0, 0)
+                .unwrap();
             let take = delta.min((next_midnight - cursor).num_seconds().max(1));
             *self.pending.entry(cursor.date()).or_insert(0) += take;
             self.session_seconds += take;
@@ -51,67 +69,109 @@ impl UsageTracker {
     }
 
     pub fn drain_unflushed(&mut self) -> Vec<(NaiveDate, i64)> {
-        let out: Vec<_> = self.pending.iter().map(|(d,s)| (*d,*s)).filter(|(_,s)| *s>0).collect();
-        // after draining, move baseline forward so we don't double count
+        let out: Vec<_> = self.pending.iter()
+            .map(|(d, s)| (*d, *s))
+            .filter(|(_, s)| *s > 0)
+            .collect();
         let today = Local::now().date_naive();
         if let Some(secs) = self.pending.remove(&today) {
-            if self.launch_day == today { self.base_today += secs; } 
+            if self.launch_day == today { self.base_today += secs; }
             else { self.launch_day = today; self.base_today = secs; }
         } else if self.launch_day != today {
             self.launch_day = today;
             self.base_today = 0;
         }
-        // non-today days were flushed fully
         self.pending.clear();
-        // keep today's baseline only (already folded)
-        // but if we flushed today's seconds, they are in DB now: base_today reflects it
         out
     }
 
-    pub fn has_unflushed(&self) -> bool { self.pending.values().any(|s| *s > 0) }
 }
 
 pub fn format_hms(total: i64) -> String {
     let total = total.max(0);
-    let h = total / 3600;
-    let m = (total % 3600) / 60;
-    let s = total % 60;
-    format!("{h:02}:{m:02}:{s:02}")
+    format!("{:02}:{:02}:{:02}", total / 3600, (total % 3600) / 60, total % 60)
 }
 
-pub fn render_analog_clock(total_seconds: i64) -> Vec<String> {
-    let w = 21usize; let h = 11usize;
-    let mut grid = vec![vec![' '; w]; h];
-    let cx = (w as f64) / 2.0;
-    let cy = (h as f64) / 2.0;
-    let rx = 9.2f64; let ry = 4.6f64;
-    for deg in (0..360).step_by(2) {
-        let a = (deg as f64).to_radians();
-        let x = (cx + rx * a.cos()).round() as isize;
-        let y = (cy + ry * a.sin()).round() as isize;
-        if x>=0 && y>=0 && (x as usize)<w && (y as usize)<h { grid[y as usize][x as usize] = '·'; }
+/// Draw a round analog clock with 12 hour ticks + distinct hands using
+/// ratatui's half-block Canvas, plus digital readout and session stats.
+/// `area` should be at least 11 rows tall; nothing is clipped.
+pub fn draw_clock(f: &mut Frame, area: Rect, tracker: &UsageTracker) {
+    let total = tracker.display_seconds_today();
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(theme::border()))
+        .style(theme::surface())
+        .title(Span::styled(" Focus Clock ", Style::default().fg(theme::muted())));
+    f.render_widget(block.clone(), area);
+    let inner = block.inner(area);
+    let rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(5), Constraint::Length(1), Constraint::Length(1), Constraint::Length(1)])
+        .split(inner);
+
+    if rows[0].height >= 3 && rows[0].width >= 8 {
+        let w = rows[0].width as f64;
+        let h = (rows[0].height * 2) as f64; // half-block vertical resolution
+        let cx = (w - 1.0) / 2.0;
+        let cy = (h - 1.0) / 2.0;
+        let r = ((w.min(h) - 1.0) / 2.0).max(2.0);
+
+        let canvas = Canvas::default()
+            .background_color(theme::panel())
+            .marker(symbols::Marker::Braille)
+            .x_bounds([0.0, w - 1.0])
+            .y_bounds([0.0, h - 1.0])
+            .paint(move |ctx| {
+                let pt = |deg: f64, frac: f64| {
+                    let a = (deg - 90.0).to_radians();
+                    // Canvas y grows upward; negate sin so 12 o'clock is at the top.
+                    (cx + r * frac * a.cos(), cy - r * frac * a.sin())
+                };
+                // dial ring + hour ticks
+                let mut prev = pt(0.0, 1.0);
+                for deg in 3..=360 {
+                    let next = pt(deg as f64, 1.0);
+                    ctx.draw(&ratatui::widgets::canvas::Line {
+                        x1: prev.0, y1: prev.1, x2: next.0, y2: next.1,
+                        color: theme::border(),
+                    });
+                    prev = next;
+                }
+                for hour in 0..12 {
+                    let (x1, y1) = pt((hour * 30) as f64, if hour % 3 == 0 { 0.72 } else { 0.82 });
+                    let (x2, y2) = pt((hour * 30) as f64, 1.0);
+                    ctx.draw(&ratatui::widgets::canvas::Line {
+                        x1, y1, x2, y2, color: if hour % 3 == 0 { theme::accent() } else { theme::muted() },
+                    });
+                }
+                let sec = (total % 60) as f64;
+                let min = ((total / 60) % 60) as f64 + sec / 60.0;
+                let hour = ((total / 3600) % 12) as f64 + min / 60.0;
+                let mut hand = |deg: f64, frac: f64, color: Color| {
+                    let (x2, y2) = pt(deg, frac);
+                    ctx.draw(&ratatui::widgets::canvas::Line { x1: cx, y1: cy, x2, y2, color });
+                };
+                hand(hour * 30.0, 0.48, theme::text());                 // hour: white
+                hand(min * 6.0, 0.74, theme::accent());                 // minute: blue
+                hand(sec * 6.0, 0.92, theme::good());                   // second: green
+                ctx.draw(&ratatui::widgets::canvas::Points {
+                    coords: &[(cx, cy)],
+                    color: theme::good(),
+                });
+            });
+        f.render_widget(canvas, rows[0]);
     }
-    for hour in 0..12 {
-        let a = ((hour as f64) * 30.0 - 90.0).to_radians();
-        let (x,y) = ((cx + rx*a.cos()).round() as isize, (cy + ry*a.sin()).round() as isize);
-        if x>=0 && y>=0 && (x as usize)<w && (y as usize)<h {
-            match hour { 0 => { if (x as usize)+1 < w { grid[y as usize][x as usize]='1'; grid[y as usize][x as usize+1]='2'; } },
-                         3 => grid[y as usize][x as usize]='3',
-                         6 => grid[y as usize][x as usize]='6',
-                         9 => grid[y as usize][x as usize]='9',
-                         _ => grid[y as usize][x as usize]='•' }
-        }
-    }
-    let sec = (total_seconds % 60) as f64;
-    let min = (((total_seconds / 60) % 60) as f64) + sec/60.0;
-    let hour = (((total_seconds / 3600) % 12) as f64) + min/60.0;
-    let hand = |fraction:f64,len_r:f64,ch:char,grid:&mut [Vec<char>]| {
-        let a = (fraction * 360.0 - 90.0).to_radians();
-        for i in 1..=24 { let t=(i as f64)/24.0*len_r; let x=(cx+rx*t*a.cos()).round() as isize; let y=(cy+ry*t*a.sin()).round() as isize; if x>=0&&y>=0&&(x as usize)<w&&(y as usize)<h { grid[y as usize][x as usize]=ch; } }
-    };
-    hand(hour/12.0, 0.45, '▪', &mut grid);
-    hand(min/60.0, 0.72, '•', &mut grid);
-    hand(sec/60.0, 0.90, '·', &mut grid);
-    grid[cy as usize][cx as usize] = '◉';
-    grid.into_iter().map(|row| row.into_iter().collect()).collect()
+
+    let state = if tracker.paused { "PAUSED" } else { "running" };
+    let digital = Paragraph::new(Line::from(vec![
+        Span::styled(format!("{} ", format_hms(total)), Style::default().fg(theme::text()).add_modifier(Modifier::BOLD)),
+        Span::styled(state, Style::default().fg(if tracker.paused { theme::warn() } else { theme::good() })),
+    ])).alignment(Alignment::Center);
+    f.render_widget(digital, rows[1]);
+
+    let sub = Paragraph::new(Line::from(Span::styled(format!("today  {}", format_hms(total)), Style::default().fg(theme::muted()))))
+        .alignment(Alignment::Center);
+    f.render_widget(sub, rows[2]);
+    f.render_widget(Paragraph::new(Span::styled(format!("sess   {}", format_hms(tracker.session_seconds)), Style::default().fg(theme::muted())))
+        .alignment(Alignment::Center), rows[3]);
 }

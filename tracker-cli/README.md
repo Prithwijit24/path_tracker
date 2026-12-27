@@ -11,11 +11,12 @@ cargo run
 
 ## Controls
 
-- Mouse: click nav, range buttons, cards, checkboxes, `[edit]`/`[del]`
-- Keyboard: `Tab` switch view, `j/k` or arrows move, `Enter` open/confirm
-- Board: `h/l` column, `a` add topic, `e` edit, `d` delete, `Enter` open
-- Detail: `s` add subtopic, `a` add task, `e` edit task, `d` delete, `Space` toggle done, `E/D` subtopic edit/delete
-- Global: `1-5` range, `p` pause/resume clock, `b` backup, `r` refresh, `?` help, `q` quit, `Esc` back/cancel
+- Tabs: `Tab` / `Shift+Tab` cycle · `F1` Dashboard · `F2` Board · `F3` Detail · `Esc` Detail → Board
+- Mouse: click tabs, range buttons, cards, `[ ]`, `[edit]`, `[del]`, modal buttons
+- Dashboard: `1-5` range (Dashboard only), `h/l` change range, `r` refresh, `Enter` → Board
+- Board: `h/l` column, `j/k` topic, `Enter` open, `a` add, `e` edit, `d` delete
+- Detail: `s` add subtopic, `a` add task, `e/E` edit, `d/D` delete, `Space` toggle done
+- Global: `p` pause/resume clock, `b` backup, `?` help, `q` quit
 
 ## Data
 

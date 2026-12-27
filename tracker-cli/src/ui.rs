@@ -1,0 +1,574 @@
+//! Rendering + hitboxes. Zero application state mutation besides hitboxes.
+
+use chrono::NaiveDate;
+use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, Clear, List, ListItem, Paragraph, Wrap};
+use ratatui::Frame;
+
+use crate::app::{App, Hitboxes, Modal, ModalAction, Page, RangeKind};
+use crate::clock::{draw_clock, format_hms};
+use crate::repo::{bucket_completions, bucket_series, category_label, CATEGORIES};
+use crate::theme;
+
+pub fn draw(f: &mut Frame, app: &mut App, hits: &mut Hitboxes) {
+    *hits = Hitboxes::default();
+    f.render_widget(Block::default().style(theme::base()), f.area());
+
+    let root = Layout::default().direction(Direction::Horizontal)
+        .constraints([Constraint::Length(26), Constraint::Min(45)]).split(f.area());
+    draw_sidebar(f, app, hits, root[0]);
+
+    let main = Layout::default().direction(Direction::Vertical)
+        .constraints([Constraint::Length(3), Constraint::Min(5), Constraint::Length(3)])
+        .split(root[1]);
+    draw_tabs(f, app, hits, main[0]);
+    match app.page {
+        Page::Dashboard => draw_dashboard(f, app, hits, main[1]),
+        Page::Board => draw_board(f, app, hits, main[1]),
+        Page::Detail => draw_detail(f, app, hits, main[1]),
+    }
+    draw_status(f, app, main[2]);
+
+    if let Some(modal) = app.modal.clone() {
+        draw_modal(f, hits, f.area(), &modal);
+    }
+}
+
+fn draw_sidebar(f: &mut Frame, app: &App, hits: &mut Hitboxes, area: Rect) {
+    let rows = Layout::default().direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(2),  // title
+            Constraint::Length(3),  // nav (Dashboard / Board)
+            Constraint::Length(13), // clock
+            Constraint::Length(3),  // pause + backup side by side
+            Constraint::Min(1),     // footer
+        ]).split(area);
+
+    f.render_widget(Paragraph::new(vec![
+        Line::from(Span::styled(" Path Tracker ", Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD))),
+        Line::from(Span::styled(" 1-year learning path", Style::default().fg(theme::muted()))),
+    ]).style(theme::surface()), rows[0]);
+
+    let nav = Layout::default().direction(Direction::Vertical)
+        .constraints([Constraint::Length(1), Constraint::Length(1)]).split(rows[1]);
+    for (i, (label, page, hint)) in [
+        ("Dashboard", Page::Dashboard, "F1"),
+        ("Board", Page::Board, "F2"),
+    ].iter().enumerate() {
+        let active = app.page == *page || (*page == Page::Board && app.page == Page::Detail);
+        let line = Line::from(vec![
+            Span::styled(format!(" {label:<10}"), if active { theme::active_pill() } else { Style::default().fg(theme::muted()) }),
+            Span::styled(format!(" {hint}"), Style::default().fg(theme::muted())),
+        ]);
+        f.render_widget(Paragraph::new(line).style(if active { theme::surface_alt() } else { theme::surface() }), nav[i]);
+    }
+
+    draw_clock(f, rows[2], &app.tracker);
+
+    let actions = Layout::default().direction(Direction::Horizontal)
+        .constraints([Constraint::Ratio(1, 2), Constraint::Ratio(1, 2)]).split(rows[3]);
+    hits.pause_btn = actions[0];
+    hits.backup_btn = actions[1];
+    let pause_style = if app.tracker.paused {
+        Style::default().bg(theme::warn()).fg(theme::bg()).add_modifier(Modifier::BOLD)
+    } else { theme::surface_alt() };
+    let pause_label = if app.tracker.paused { " ▶ Resume " } else { " ⏸ Pause " };
+    let block_style = Style::default().bg(theme::panel()).fg(theme::text());
+    f.render_widget(Paragraph::new(pause_label).style(pause_style)
+        .block(Block::default().borders(Borders::ALL).border_style(Style::default().fg(theme::border())).style(block_style))
+        .alignment(Alignment::Center), actions[0]);
+    f.render_widget(Paragraph::new(" Backup ").style(theme::surface_alt())
+        .block(Block::default().borders(Borders::ALL).border_style(Style::default().fg(theme::border())).style(block_style))
+        .alignment(Alignment::Center), actions[1]);
+
+    f.render_widget(Paragraph::new(vec![
+        Line::from(Span::styled(" p pause  b backup", Style::default().fg(theme::muted()))),
+        Line::from(Span::styled(" ? keys  q quit", Style::default().fg(theme::muted()))),
+    ]).style(theme::surface()), rows[4]);
+}
+
+fn draw_tabs(f: &mut Frame, app: &App, hits: &mut Hitboxes, area: Rect) {
+    let block = Block::default().borders(Borders::ALL)
+        .border_style(Style::default().fg(theme::border_soft()))
+        .style(theme::surface());
+    f.render_widget(block.clone(), area);
+    let inner = block.inner(area);
+    let cols = Layout::default().direction(Direction::Horizontal)
+        .constraints([Constraint::Ratio(1, 3); 3]).split(inner);
+    for (i, page) in Page::ALL.iter().enumerate() {
+        let enabled = *page != Page::Detail || app.detail_topic.is_some();
+        hits.tabs.push((cols[i], *page));
+        let active = app.page == *page;
+        let style = if active { theme::active_pill() }
+            else if enabled { theme::inactive_pill() }
+            else { Style::default().bg(theme::panel()).fg(theme::border()) };
+        let label = format!(" {}  {}", page.label(), page.key_hint());
+        f.render_widget(Paragraph::new(label).style(style).alignment(Alignment::Center), cols[i]);
+    }
+}
+
+fn draw_status(f: &mut Frame, app: &App, area: Rect) {
+    let p = Paragraph::new(app.status.clone())
+        .style(Style::default().bg(theme::panel_alt()).fg(theme::text()))
+        .block(Block::default().borders(Borders::ALL)
+            .border_style(Style::default().fg(theme::border_soft()))
+            .title(Span::styled(" Status ", Style::default().fg(theme::muted()))));
+    f.render_widget(p, area);
+}
+
+// ---------- dashboard ----------
+fn draw_dashboard(f: &mut Frame, app: &App, hits: &mut Hitboxes, area: Rect) {
+    let rows = Layout::default().direction(Direction::Vertical)
+        .constraints([Constraint::Length(4), Constraint::Length(5), Constraint::Min(8)])
+        .split(area);
+
+    // range tab row
+    let bar = Block::default().borders(Borders::ALL)
+        .border_style(Style::default().fg(theme::border_soft()))
+        .style(theme::surface())
+        .title(Span::styled(" Dashboard ", Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)));
+    f.render_widget(bar.clone(), rows[0]);
+    let inner = bar.inner(rows[0]);
+    let hrows = Layout::default().direction(Direction::Vertical)
+        .constraints([Constraint::Length(1), Constraint::Length(1)]).split(inner);
+    let cols = Layout::default().direction(Direction::Horizontal)
+        .constraints([Constraint::Ratio(1, 5); 5]).split(hrows[0]);
+    for (i, rk) in RangeKind::ALL.iter().enumerate() {
+        let rect = cols[i];
+        hits.range_tabs.push((rect, *rk));
+        let active = app.range == *rk;
+        let label = format!(" {} ", rk.label());
+        if active {
+            f.render_widget(Paragraph::new(label).style(theme::active_pill()).alignment(Alignment::Center), rect);
+        } else {
+            f.render_widget(Paragraph::new(label).style(theme::inactive_pill()).alignment(Alignment::Center), rect);
+        }
+    }
+    let (s_date, e_date) = app.current_range();
+    let range_text = format!(" {} → {}   ·   {} ",
+        s_date.format("%d %b"), e_date.format("%d %b"),
+        if app.range == RangeKind::Custom { "Custom range" } else { "1-5 or h/l to switch" });
+    f.render_widget(Paragraph::new(Span::styled(range_text, Style::default().fg(theme::muted())))
+        .alignment(Alignment::Center), hrows[1]);
+
+    // KPI blocks
+    let k = &app.dashboard;
+    let pct = if k.tasks_scheduled > 0 { (k.completed_scheduled * 100) / k.tasks_scheduled } else { 0 };
+    let cards = [
+        ("Focus", format_hms(k.total_seconds), theme::accent()),
+        ("Done %", format!("{pct}%"), theme::good()),
+        ("Tasks", k.completions_in_range.to_string(), theme::text()),
+        ("Streak", format!("{} days", k.streak_days), theme::warn()),
+        ("Overdue", k.overdue_count.to_string(), theme::bad()),
+    ];
+    let kpis = Layout::default().direction(Direction::Horizontal)
+        .constraints([Constraint::Ratio(1, 5); 5]).split(rows[1]);
+    for (i, (label, val, color)) in cards.iter().enumerate() {
+        let block = Block::default().borders(Borders::ALL)
+            .border_style(Style::default().fg(theme::border_soft()))
+            .style(theme::surface());
+        f.render_widget(Paragraph::new(vec![
+            Line::from(Span::styled(*label, Style::default().fg(theme::muted()))),
+            Line::from(Span::styled(val.clone(), Style::default().fg(*color).add_modifier(Modifier::BOLD))),
+        ]).block(block), kpis[i]);
+    }
+
+    let bottom = Layout::default().direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(62), Constraint::Percentage(38)]).split(rows[2]);
+    draw_charts(f, app, bottom[0]);
+    draw_lists(f, app, bottom[1]);
+}
+
+fn bar_lines(series: &[(String, i64)], title: &str, color: ratatui::style::Color, width: usize) -> Vec<Line<'static>> {
+    let mut out = Vec::new();
+    let maxv = series.iter().map(|(_, v)| *v).max().unwrap_or(1).max(1);
+    out.push(Line::from(Span::styled(title.to_string(), Style::default().fg(theme::muted()))));
+    for (label, v) in series.iter() {
+        let n = ((*v as f64 / maxv as f64) * width as f64).round() as usize;
+        out.push(Line::from(vec![
+            Span::styled(format!("{label:>9} "), Style::default().fg(theme::muted())),
+            Span::styled("█".repeat(n), Style::default().fg(color)),
+            Span::styled("░".repeat(width.saturating_sub(n)), Style::default().fg(theme::border_soft())),
+            Span::styled(format!(" {v}"), Style::default().fg(theme::text())),
+        ]));
+    }
+    out
+}
+
+fn draw_charts(f: &mut Frame, app: &App, area: Rect) {
+    let rows = Layout::default().direction(Direction::Vertical)
+        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)]).split(area);
+    let top = Layout::default().direction(Direction::Horizontal)
+        .constraints([Constraint::Ratio(1, 2), Constraint::Ratio(1, 2)]).split(rows[0]);
+
+    let max_bars = top[0].height.saturating_sub(3).max(1) as usize;
+    let comp = bucket_completions(&app.dashboard.series, max_bars);
+    f.render_widget(Paragraph::new(bar_lines(&comp, "Tasks completed", theme::good(), 14))
+        .block(chart_block(" Completions ", theme::good())), top[0]);
+    let time = bucket_series(&app.dashboard.series, max_bars);
+    f.render_widget(Paragraph::new(bar_lines(&time, "Focused time", theme::accent(), 14))
+        .block(chart_block(" Focused time ", theme::accent())), top[1]);
+
+    let bottom = Layout::default().direction(Direction::Horizontal)
+        .constraints([Constraint::Ratio(1, 2), Constraint::Ratio(1, 2)]).split(rows[1]);
+    let mut cat_lines = Vec::new();
+    for c in app.dashboard.category_stats.iter().take(bottom[0].height.saturating_sub(2) as usize) {
+        let pct = if c.scheduled > 0 { (c.completed_scheduled * 100) / c.scheduled } else { 0 };
+        let n = (pct as usize / 5).min(20);
+        let col = theme::cat_color(&c.category);
+        cat_lines.push(Line::from(vec![
+            Span::styled(format!("{:<12}", category_label(&c.category)), Style::default().fg(col).add_modifier(Modifier::BOLD)),
+            Span::styled("█".repeat(n), Style::default().fg(col)),
+            Span::styled("░".repeat(20 - n), Style::default().fg(theme::border_soft())),
+            Span::styled(format!(" {}/{}", c.completed_scheduled, c.scheduled), Style::default().fg(theme::muted())),
+        ]));
+    }
+    f.render_widget(Paragraph::new(cat_lines).block(chart_block(" Category progress ", theme::text())), bottom[0]);
+
+    let mut tp_lines = Vec::new();
+    if app.dashboard.topic_progress.is_empty() {
+        tp_lines.push(Line::from(Span::styled("No scheduled tasks in this range.", Style::default().fg(theme::muted()))));
+    }
+    let title_w = (bottom[1].width.saturating_sub(12) as usize).min(18);
+    for tp in app.dashboard.topic_progress.iter().take(bottom[1].height.saturating_sub(2) as usize) {
+        let pct = if tp.scheduled > 0 { (tp.completed_scheduled * 100) / tp.scheduled } else { 0 };
+        let n = ((pct as usize * 2) / 100).min(2);
+        let name: String = tp.title.chars().take(title_w).collect();
+        tp_lines.push(Line::from(vec![
+            Span::styled(format!("{name:<width$} {pct:>3}%", width = title_w), Style::default().fg(theme::cat_color(&tp.category))),
+            Span::styled(format!(" █{}░{}", "█".repeat(n), "░".repeat(1 - n)), Style::default().fg(theme::cat_color(&tp.category))),
+        ]));
+    }
+    f.render_widget(Paragraph::new(tp_lines).wrap(Wrap { trim: true })
+        .block(chart_block(" Topic progress ", theme::text())), bottom[1]);
+}
+
+fn chart_block(title: &str, title_color: ratatui::style::Color) -> Block<'static> {
+    Block::default().borders(Borders::ALL)
+        .border_style(Style::default().fg(theme::border_soft()))
+        .style(theme::surface())
+        .title(Span::styled(title.to_string(), Style::default().fg(title_color).add_modifier(Modifier::BOLD)))
+}
+
+fn draw_lists(f: &mut Frame, app: &App, area: Rect) {
+    let rows = Layout::default().direction(Direction::Vertical)
+        .constraints([Constraint::Ratio(1, 2), Constraint::Ratio(1, 2)]).split(area);
+    let mut today = Vec::new();
+    if app.dashboard.today_tasks.is_empty() {
+        today.push(Line::from(Span::styled("Nothing scheduled for today.", Style::default().fg(theme::muted()))));
+    }
+    for t in app.dashboard.today_tasks.iter().take(12) {
+        let (mark, color) = if t.status == "completed" { ("✓", theme::good()) } else { ("○", theme::muted()) };
+        let title: String = t.title.chars().take(20).collect();
+        today.push(Line::from(vec![
+            Span::styled(format!("{mark} "), Style::default().fg(color)),
+            Span::styled(title, Style::default().fg(theme::text())),
+        ]));
+    }
+    f.render_widget(Paragraph::new(today).wrap(Wrap { trim: true })
+        .block(chart_block(" Today ", theme::accent())), rows[0]);
+
+    let mut overdue = Vec::new();
+    if app.dashboard.overdue.is_empty() {
+        overdue.push(Line::from(Span::styled("No overdue tasks.", Style::default().fg(theme::good()))));
+    }
+    for t in app.dashboard.overdue.iter().take(12) {
+        let title: String = t.title.chars().take(13).collect();
+        overdue.push(Line::from(vec![
+            Span::styled("! ", Style::default().fg(theme::bad()).add_modifier(Modifier::BOLD)),
+            Span::styled(format!("{title:<13}"), Style::default().fg(theme::text())),
+            Span::styled(format!(" {}", t.task_date.format("%d %b")), Style::default().fg(theme::muted())),
+        ]));
+    }
+    f.render_widget(Paragraph::new(overdue).wrap(Wrap { trim: true })
+        .block(chart_block(" Overdue ", theme::bad())), rows[1]);
+}
+
+// ---------- board ----------
+fn draw_board(f: &mut Frame, app: &mut App, hits: &mut Hitboxes, area: Rect) {
+    let cols = Layout::default().direction(Direction::Horizontal)
+        .constraints([Constraint::Ratio(1, 3); 3]).split(area);
+    for (i, cat) in CATEGORIES.iter().enumerate() {
+        let color = theme::cat_color(cat);
+        let block = Block::default().borders(Borders::ALL)
+            .border_style(Style::default().fg(if app.sel_col == i { color } else { theme::border_soft() }))
+            .style(theme::surface())
+            .title(Span::styled(format!(" {} ", category_label(cat)), Style::default().fg(color).add_modifier(Modifier::BOLD)));
+        f.render_widget(block.clone(), cols[i]);
+        let inner = block.inner(cols[i]);
+        let rows = Layout::default().direction(Direction::Vertical)
+            .constraints([Constraint::Length(1), Constraint::Length(3), Constraint::Min(1)])
+            .split(inner);
+        hits.column_headers.push((rows[0], i));
+        f.render_widget(Paragraph::new(Span::styled(
+            if app.sel_col == i { " ▸ selected (h/l)" } else { "   focus (h/l)" },
+            Style::default().fg(if app.sel_col == i { color } else { theme::muted() }))), rows[0]);
+
+        hits.add_topic.push((rows[1], cat.to_string()));
+        f.render_widget(Paragraph::new(" + Add topic (a) ").style(theme::inactive_pill())
+            .block(Block::default().borders(Borders::ALL)
+                .border_style(Style::default().fg(theme::border_soft())).style(theme::surface()))
+            .alignment(Alignment::Center), rows[1]);
+
+        let list: Vec<&crate::repo::Topic> = app.topics.iter().filter(|t| t.category == *cat).collect();
+        let visible = rows[2].height as usize / 5;
+        let max_scroll = list.len().saturating_sub(visible);
+        if app.board_scroll[i] > max_scroll { app.board_scroll[i] = max_scroll; }
+        if app.sel_topic[i] < app.board_scroll[i] { app.board_scroll[i] = app.sel_topic[i]; }
+        if app.sel_topic[i] >= app.board_scroll[i] + visible && visible > 0 {
+            app.board_scroll[i] = app.sel_topic[i] + 1 - visible;
+        }
+        if list.is_empty() {
+            f.render_widget(Paragraph::new("No topics yet.\nPress + or 'a'.").style(Style::default().fg(theme::muted()))
+                .wrap(Wrap { trim: true }), rows[2]);
+        }
+        for (idx, t) in list.iter().skip(app.board_scroll[i]).take(visible).enumerate() {
+            let real_idx = idx + app.board_scroll[i];
+            let y = rows[2].y + (idx * 5) as u16;
+            let rect = Rect::new(rows[2].x, y, rows[2].width, 5.min(rows[2].height.saturating_sub(y - rows[2].y)));
+            if rect.height < 4 { break; }
+            let selected = app.sel_col == i && app.sel_topic[i] == real_idx;
+            let pct = if t.task_total > 0 { (t.task_completed * 100) / t.task_total } else { 0 };
+            let n = (pct as usize / 10).min(10);
+            let lines = vec![
+                Line::from(Span::styled(t.title.clone(), Style::default().fg(theme::text()).add_modifier(Modifier::BOLD))),
+                Line::from(Span::styled(format!("{} sub · {}/{} done", t.subtopic_count, t.task_completed, t.task_total), Style::default().fg(theme::muted()))),
+                Line::from(vec![
+                    Span::styled("█".repeat(n), Style::default().fg(color)),
+                    Span::styled("░".repeat(10 - n), Style::default().fg(theme::border_soft())),
+                    Span::styled(format!(" {pct}%"), Style::default().fg(theme::muted())),
+                ]),
+            ];
+            f.render_widget(Paragraph::new(lines).block(Block::default().borders(Borders::ALL)
+                .border_style(Style::default().fg(if selected { color } else { theme::border_soft() }))
+                .style(if selected { theme::surface_alt() } else { theme::surface() })), rect);
+            hits.topic_cards.push((rect, t.id.clone(), i));
+        }
+    }
+}
+
+// ---------- detail ----------
+fn draw_detail(f: &mut Frame, app: &mut App, hits: &mut Hitboxes, area: Rect) {
+    let Some(topic) = app.detail_topic.clone() else {
+        f.render_widget(Paragraph::new("No topic selected.").style(theme::surface())
+            .block(Block::default().borders(Borders::ALL)), area);
+        return;
+    };
+    let rows = Layout::default().direction(Direction::Vertical)
+        .constraints([Constraint::Length(5), Constraint::Min(5)]).split(area);
+
+    let color = theme::cat_color(&topic.category);
+    let header = Block::default().borders(Borders::ALL)
+        .border_style(Style::default().fg(color)).style(theme::surface())
+        .title(Span::styled(format!(" {} ", topic.title), Style::default().fg(color).add_modifier(Modifier::BOLD)));
+    f.render_widget(header.clone(), rows[0]);
+    let inner = header.inner(rows[0]);
+    let cols = Layout::default().direction(Direction::Horizontal)
+        .constraints([Constraint::Length(10), Constraint::Min(10), Constraint::Length(17), Constraint::Length(24)])
+        .split(inner);
+    hits.back_btn = cols[0];
+    hits.add_sub_btn = cols[2];
+    let pct = if topic.task_total > 0 { (topic.task_completed * 100) / topic.task_total } else { 0 };
+    f.render_widget(Paragraph::new(" ← Back ").style(theme::active_pill())
+        .block(Block::default().borders(Borders::ALL).border_style(Style::default().fg(theme::border_soft())))
+        .alignment(Alignment::Center), cols[0]);
+    f.render_widget(Paragraph::new(vec![
+        Line::from(vec![
+            Span::styled(category_label(&topic.category), Style::default().fg(color).add_modifier(Modifier::BOLD)),
+            Span::styled(format!("   {}/{} done ({pct}%)", topic.task_completed, topic.task_total), Style::default().fg(theme::muted())),
+        ]),
+        Line::from(Span::styled(topic.description.clone(), Style::default().fg(theme::muted()))),
+    ]).wrap(Wrap { trim: true }), cols[1]);
+    f.render_widget(Paragraph::new("+ Subtopic (s)").style(theme::inactive_pill())
+        .block(Block::default().borders(Borders::ALL).border_style(Style::default().fg(theme::border_soft())))
+        .alignment(Alignment::Center), cols[2]);
+    f.render_widget(Paragraph::new(" a add · e edit\nd delete · Space done\nE/D subtopic").style(Style::default().fg(theme::muted())), cols[3]);
+
+    let body = Layout::default().direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(30), Constraint::Percentage(70)]).split(rows[1]);
+    let mut sub_items = Vec::new();
+    for (i, s) in app.subtopics.iter().enumerate() {
+        let sel = i == app.sel_sub;
+        sub_items.push(ListItem::new(Line::from(vec![
+            Span::styled(if sel { "▸ " } else { "  " }, Style::default().fg(theme::accent())),
+            Span::styled(s.title.clone(), Style::default().fg(if sel { theme::text() } else { theme::muted() })
+                .add_modifier(if sel { Modifier::BOLD } else { Modifier::empty() })),
+            Span::styled(format!("  {}/{}", s.task_completed, s.task_total), Style::default().fg(theme::muted())),
+        ])));
+    }
+    if sub_items.is_empty() {
+        sub_items.push(ListItem::new(Line::from(Span::styled("No subtopics. Press s or + Subtopic.", Style::default().fg(theme::muted())))));
+    }
+    let sub_block = Block::default().borders(Borders::ALL)
+        .border_style(Style::default().fg(theme::border_soft())).style(theme::surface())
+        .title(Span::styled(" Subtopics ", Style::default().fg(theme::text()).add_modifier(Modifier::BOLD)));
+    let sub_inner = sub_block.inner(body[0]);
+    f.render_widget(List::new(sub_items).block(sub_block), body[0]);
+    for i in 0..app.subtopics.len() {
+        if i < sub_inner.height as usize {
+            hits.sub_items.push((Rect::new(sub_inner.x, sub_inner.y + i as u16, sub_inner.width, 1), i));
+        }
+    }
+
+    let sub_title = app.subtopics.get(app.sel_sub).map(|s| format!("— {}", s.title)).unwrap_or_default();
+    let task_block = Block::default().borders(Borders::ALL)
+        .border_style(Style::default().fg(theme::border_soft())).style(theme::surface())
+        .title(Span::styled(format!(" Tasks {sub_title} "), Style::default().fg(theme::text()).add_modifier(Modifier::BOLD)));
+    f.render_widget(task_block.clone(), body[1]);
+    let inner = task_block.inner(body[1]);
+    let tasks = app.tasks_by_sub.get(app.sel_sub).cloned().unwrap_or_default();
+    if tasks.is_empty() {
+        f.render_widget(Paragraph::new("No tasks yet. Press 'a' to add a daywise task.\nThen add / edit / delete / mark completed.")
+            .style(Style::default().fg(theme::muted())).wrap(Wrap { trim: true }), inner);
+        return;
+    }
+    // compute rows needed (date headers + 2 rows per task) and scroll to selection
+    let mut offsets: Vec<usize> = Vec::with_capacity(tasks.len());
+    let mut height = 0usize;
+    let mut last_date: Option<NaiveDate> = None;
+    for t in &tasks {
+        if last_date != Some(t.task_date) { height += 1; last_date = Some(t.task_date); }
+        offsets.push(height);
+        height += 2;
+    }
+    let vis_h = inner.height as usize;
+    let max_scroll = height.saturating_sub(vis_h);
+    if app.task_scroll > max_scroll { app.task_scroll = max_scroll; }
+    if offsets[app.sel_task] < app.task_scroll { app.task_scroll = offsets[app.sel_task]; }
+    if offsets[app.sel_task] + 2 > app.task_scroll + vis_h && vis_h >= 2 {
+        app.task_scroll = (offsets[app.sel_task] + 2).saturating_sub(vis_h);
+    }
+    last_date = None;
+    for (i, t) in tasks.iter().enumerate() {
+        if offsets[i] < app.task_scroll { continue; }
+        if offsets[i] >= app.task_scroll + vis_h { break; }
+        let y = inner.y + (offsets[i] - app.task_scroll) as u16;
+        if last_date != Some(t.task_date) {
+            let label = t.task_date.format("%a, %d %b %Y").to_string();
+            f.render_widget(Paragraph::new(Span::styled(label, Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD))),
+                Rect::new(inner.x, y, inner.width, 1));
+            last_date = Some(t.task_date);
+        }
+        let ry = y + 1;
+        if ry + 1 > inner.y + inner.height { break; }
+        let rect = Rect::new(inner.x, ry, inner.width, 2);
+        let selected = i == app.sel_task;
+        let bgc = if selected { theme::panel_alt() } else { theme::panel() };
+        let cols = Layout::default().direction(Direction::Horizontal)
+            .constraints([Constraint::Length(5), Constraint::Min(8), Constraint::Length(8), Constraint::Length(8)])
+            .split(rect);
+        hits.task_toggle.push((cols[0], t.id.clone()));
+        hits.task_edit.push((cols[2], t.id.clone()));
+        hits.task_del.push((cols[3], t.id.clone()));
+        let (mark, mc) = if t.status == "completed" { ("[✓]", theme::good()) } else { ("[ ]", theme::muted()) };
+        f.render_widget(Paragraph::new(mark).style(Style::default().fg(mc).bg(bgc)), cols[0]);
+        let title_style = if t.status == "completed" {
+            Style::default().fg(theme::muted()).add_modifier(Modifier::CROSSED_OUT)
+        } else { Style::default().fg(theme::text()) };
+        let mut lines = vec![Line::from(vec![
+            Span::styled(t.title.clone(), title_style),
+            Span::styled(if selected { " ◂" } else { "" }, Style::default().fg(theme::accent())),
+        ])];
+        if !t.notes.is_empty() { lines.push(Line::from(Span::styled(t.notes.clone(), Style::default().fg(theme::muted())))); }
+        f.render_widget(Paragraph::new(lines).style(Style::default().bg(bgc)), cols[1]);
+        f.render_widget(Paragraph::new("[edit]").style(Style::default().fg(theme::accent()).bg(bgc)), cols[2]);
+        f.render_widget(Paragraph::new("[del]").style(Style::default().fg(theme::bad()).bg(bgc)), cols[3]);
+    }
+}
+
+// ---------- modal ----------
+fn modal_parts(modal: &Modal) -> (String, Vec<Line<'static>>, &'static str, &'static str) {
+    match modal {
+        Modal::Help => ("Help".into(), vec![
+            Line::from("Tabs: Tab / Shift+Tab cycle · F1 Dashboard · F2 Board · F3 Detail"),
+            Line::from("Mouse: click tabs, range buttons, cards, [ ], [edit], [del]"),
+            Line::from("Dashboard: 1-5 range, h/l change range, r refresh, Enter → Board"),
+            Line::from("Board: h/l column, j/k topic, Enter open, a add, e edit, d delete"),
+            Line::from("Detail: s subtopic, a task, e/E edit, d/D delete, Space toggle done"),
+            Line::from("Global: p pause clock, b backup, ? help, Esc back/cancel, q quit"),
+        ], "Close", ""),
+        Modal::Info { title, body } => (title.clone(), vec![Line::from(body.clone())], "Close", ""),
+        Modal::ConfirmDelete { kind, label, detail, .. } => (
+            format!("Delete {kind}"),
+            vec![Line::from(format!("Delete '{label}'?")), Line::from(detail.clone())],
+            "Yes (y)", "No (n)",
+        ),
+        Modal::CustomRange { start, end, field } => ("Custom range".into(), vec![
+            Line::from(field_line("Start YYYY-MM-DD", start, *field == 0)),
+            Line::from(field_line("End   YYYY-MM-DD", end, *field == 1)),
+        ], "Apply", "Cancel"),
+        Modal::AddTopic { category, title, desc, field } => (format!("Add topic · {}", category_label(category)), vec![
+            Line::from(field_line("Title", title, *field == 0)),
+            Line::from(field_line("Desc ", desc, *field == 1)),
+        ], "Save", "Cancel"),
+        Modal::EditTopic { category, title, desc, field, .. } => (format!("Edit topic · {}", category_label(category)), vec![
+            Line::from(field_line("Title", title, *field == 0)),
+            Line::from(field_line("Desc ", desc, *field == 1)),
+        ], "Save", "Cancel"),
+        Modal::AddSubtopic { title, desc, field, .. } => ("Add subtopic".into(), vec![
+            Line::from(field_line("Title", title, *field == 0)),
+            Line::from(field_line("Desc ", desc, *field == 1)),
+        ], "Save", "Cancel"),
+        Modal::EditSubtopic { title, desc, field, .. } => ("Edit subtopic".into(), vec![
+            Line::from(field_line("Title", title, *field == 0)),
+            Line::from(field_line("Desc ", desc, *field == 1)),
+        ], "Save", "Cancel"),
+        Modal::AddTask { title, date, notes, field, .. } => ("Add task".into(), vec![
+            Line::from(field_line("Title", title, *field == 0)),
+            Line::from(field_line("Date ", date, *field == 1)),
+            Line::from(field_line("Notes", notes, *field == 2)),
+        ], "Save", "Cancel"),
+        Modal::EditTask { title, date, notes, field, .. } => ("Edit task".into(), vec![
+            Line::from(field_line("Title", title, *field == 0)),
+            Line::from(field_line("Date ", date, *field == 1)),
+            Line::from(field_line("Notes", notes, *field == 2)),
+        ], "Save", "Cancel"),
+    }
+}
+
+fn field_line(label: &'static str, value: &str, active: bool) -> Line<'static> {
+    Line::from(vec![
+        Span::styled(format!("{label}: "), Style::default().fg(theme::muted())),
+        Span::styled(value.to_string(), Style::default().fg(if active { theme::accent() } else { theme::text() })
+            .add_modifier(if active { Modifier::UNDERLINED } else { Modifier::empty() })),
+    ])
+}
+
+fn draw_modal(f: &mut Frame, hits: &mut Hitboxes, area: Rect, modal: &Modal) {
+    let (title, lines, ok, cancel) = modal_parts(modal);
+    let w = 72.min(area.width.saturating_sub(4)).max(20);
+    let h = (lines.len() as u16 + 6).min(area.height.saturating_sub(2)).max(7);
+    let rect = Rect::new(
+        area.x + area.width.saturating_sub(w) / 2,
+        area.y + area.height.saturating_sub(h) / 2,
+        w, h,
+    );
+    f.render_widget(Clear, rect);
+    let block = Block::default().borders(Borders::ALL)
+        .border_style(Style::default().fg(theme::accent()))
+        .style(Style::default().bg(theme::panel()).fg(theme::text()))
+        .title(Span::styled(format!(" {title} "), Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)));
+    f.render_widget(block.clone(), rect);
+    let inner = block.inner(rect);
+    let rows = Layout::default().direction(Direction::Vertical)
+        .constraints([Constraint::Min(1), Constraint::Length(3)]).split(inner);
+    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), rows[0]);
+
+    let btn_row = Layout::default().direction(Direction::Horizontal)
+        .constraints([Constraint::Ratio(1, 3), Constraint::Ratio(1, 3), Constraint::Ratio(1, 3)]).split(rows[1]);
+    let primary = if matches!(modal, Modal::ConfirmDelete { .. }) { theme::bad() } else { theme::accent() };
+    let primary_action = if matches!(modal, Modal::ConfirmDelete { .. } | Modal::Help | Modal::Info { .. }) {
+        if matches!(modal, Modal::ConfirmDelete { .. }) { ModalAction::Confirm } else { ModalAction::Close }
+    } else { ModalAction::Save };
+    hits.modal_buttons.push((btn_row[0], primary_action));
+    f.render_widget(Paragraph::new(format!(" {ok} ")).style(Style::default().bg(primary).fg(ratatui::style::Color::White).add_modifier(Modifier::BOLD))
+        .alignment(Alignment::Center).block(Block::default().borders(Borders::ALL).border_style(Style::default().fg(primary))), btn_row[0]);
+    if !cancel.is_empty() {
+        let cancel_action = if matches!(modal, Modal::ConfirmDelete { .. }) { ModalAction::Deny } else { ModalAction::Cancel };
+        hits.modal_buttons.push((btn_row[2], cancel_action));
+        f.render_widget(Paragraph::new(format!(" {cancel} ")).style(theme::inactive_pill())
+            .alignment(Alignment::Center).block(Block::default().borders(Borders::ALL).border_style(Style::default().fg(theme::border()))), btn_row[2]);
+    }
+}
