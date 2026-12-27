@@ -6,16 +6,25 @@ Keyboard-centric + mouse-clickable terminal tracker backed by local DuckDB.
 
 ```bash
 cd tracker-cli
-cargo run
+cargo run            # or: cargo run --release
 ```
+
+The first build compiles bundled DuckDB and can take a while. DuckDB is built
+optimized even in the dev profile (see `Cargo.toml`) so key presses stay
+responsive; incremental rebuilds of the app itself stay fast.
 
 ## Controls
 
-- Views: click sidebar or top bar (`Tab` / `Shift+Tab` cycle, `F1` Dashboard, `F2` Board, `Esc` Detail → Board)
-- Mouse: click tabs, range buttons, cards, `[ ]`, `[edit]`, `[del]`, modal buttons
-- Dashboard: `1-5` range (Dashboard only), `h/l` change range, `r` refresh, `Enter` → Board
-- Board: `h/l` column, `j/k` topic, `Enter` open, `a` add, `e` edit, `d` delete
-- Detail: `s` add subtopic, `a` add task, `e/E` edit, `d/D` delete, `Space` toggle done
+The left sidebar always shows the shortcuts for the current page or modal.
+Text fields show a visible cursor while editing.
+
+- Views: top bar only (`Tab` / `Shift+Tab` cycle, `F1` Dashboard, `F2` Board, `Esc` Detail → Board)
+- Mouse: click tabs, range buttons, topic cards, subtopics, `[ ]`, `[edit]`, `[del]`, modal buttons
+- Dashboard: `1-5` range, `←/→` or `h/l` change range, `r` refresh, `Enter` → Board
+- Board: `←/→` or `h/l` column, `↑/↓` or `j/k` topic, `Home/End`, `Enter` open, `a` add topic, `e` edit, `d` delete
+- Detail: `←/→` or `h/l` switch pane (Subtopics ↔ Tasks), `↑/↓` or `j/k` move in focused pane, `Home/End`
+- Detail: `Enter` on a subtopic jumps to Tasks, `a` adds a task (or subtopic if none exist), `s` adds a subtopic
+- Detail: `Space`/`x` toggle done, `e` edit focused item, `d` delete focused item
 - Global: `p` pause/resume clock, `b` backup, `?` help, `q` quit
 
 ## Data
@@ -26,4 +35,4 @@ cargo run
 
 ## Notes
 
-Built with `ratatui` + `crossterm` + `duckdb` (bundled). The first build compiles DuckDB and may take a few minutes.
+Built with `ratatui` + `crossterm` + `duckdb` (bundled).

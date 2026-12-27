@@ -9,6 +9,9 @@ use crate::db::Database;
 use crate::repo::{range_bounds, DashboardStats, Repo, Subtopic, Task, Topic, CATEGORIES};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DetailFocus { Subtopics, Tasks }
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page { Dashboard, Board, Detail }
 impl Page {
     pub const ALL: [Page; 2] = [Page::Dashboard, Page::Board];
@@ -84,7 +87,9 @@ pub struct App {
     pub detail_topic: Option<Topic>,
     pub subtopics: Vec<Subtopic>,
     pub tasks_by_sub: Vec<Vec<Task>>,
+    pub detail_focus: DetailFocus,
     pub sel_sub: usize,
+    pub sub_scroll: usize,
     pub sel_task: usize,
     pub task_scroll: usize,
     pub dashboard: DashboardStats,
@@ -111,7 +116,8 @@ impl App {
             custom_end: today,
             topics: Vec::new(), sel_col: 1, sel_topic: [0, 0, 0], board_scroll: [0, 0, 0],
             detail_topic: None, subtopics: Vec::new(), tasks_by_sub: Vec::new(),
-            sel_sub: 0, sel_task: 0, task_scroll: 0,
+            detail_focus: DetailFocus::Tasks,
+            sel_sub: 0, sub_scroll: 0, sel_task: 0, task_scroll: 0,
             dashboard: DashboardStats::default(), dashboard_dirty: true,
             tracker: UsageTracker::new(base), session_id, last_flush: Instant::now(),
             status: "Ready · Tab cycles views · ? shows all keys".into(),
@@ -130,7 +136,14 @@ impl App {
     }
     pub fn refresh_topics(&mut self, db: &Database) {
         match Repo::new(&db.con).list_topics(None) {
-            Ok(t) => self.topics = t,
+            Ok(t) => {
+                self.topics = t;
+                for col in 0..3 {
+                    let count = self.topics.iter().filter(|t| t.category == CATEGORIES[col]).count();
+                    if count == 0 { self.sel_topic[col] = 0; }
+                    else if self.sel_topic[col] >= count { self.sel_topic[col] = count - 1; }
+                }
+            }
             Err(e) => self.status = format!("DB error loading topics: {e}"),
         }
     }
@@ -143,16 +156,10 @@ impl App {
     }
     pub fn refresh_detail(&mut self, db: &Database) {
         let Some(id) = self.detail_topic.as_ref().map(|t| t.id.clone()) else { return; };
-        let repo = Repo::new(&db.con);
-        match repo.get_topic(&id) {
+        match Repo::new(&db.con).get_topic(&id) {
             Ok(Some(topic)) => {
                 self.detail_topic = Some(topic);
-                self.subtopics = repo.list_subtopics(&id).unwrap_or_default();
-                self.tasks_by_sub = self.subtopics.iter()
-                    .map(|s| repo.list_tasks(&s.id).unwrap_or_default()).collect();
-                if self.sel_sub >= self.subtopics.len() { self.sel_sub = self.subtopics.len().saturating_sub(1); }
-                let tlen = self.tasks_by_sub.get(self.sel_sub).map(|v| v.len()).unwrap_or(0);
-                if self.sel_task >= tlen { self.sel_task = tlen.saturating_sub(1); }
+                self.load_detail_children(db);
             }
             Ok(None) => { self.detail_topic = None; self.subtopics.clear(); self.tasks_by_sub.clear(); self.page = Page::Board; }
             Err(e) => self.status = format!("DB error loading detail: {e}"),
@@ -167,11 +174,18 @@ impl App {
 
     pub fn flush_clock(&mut self, db: &Database) {
         let repo = Repo::new(&db.con);
-        let mut changed = false;
+        let (range_start, range_end) = self.current_range();
         for (day, secs) in self.tracker.drain_unflushed() {
-            if repo.add_usage(day, secs).is_ok() { changed = true; }
+            if repo.add_usage(day, secs).is_ok() {
+                // Keep the dashboard live in memory instead of re-running queries on the UI thread.
+                if day >= range_start && day <= range_end {
+                    self.dashboard.total_seconds += secs;
+                    if let Some(p) = self.dashboard.series.iter_mut().find(|p| p.date == day) {
+                        p.seconds += secs;
+                    }
+                }
+            }
         }
-        if changed { self.dashboard_dirty = true; }
         self.last_flush = Instant::now();
     }
 
@@ -179,21 +193,46 @@ impl App {
         self.tracker.tick(Local::now().naive_local());
         if self.last_flush.elapsed() >= Duration::from_secs(15) {
             self.flush_clock(db);
-            if self.page == Page::Dashboard && self.dashboard_dirty { self.refresh_dashboard(db); }
         }
     }
 
     fn selected_topic_id(&self) -> Option<String> {
+        self.selected_topic().map(|t| t.id.clone())
+    }
+    fn selected_topic(&self) -> Option<Topic> {
         let cat = CATEGORIES[self.sel_col];
         let list: Vec<&Topic> = self.topics.iter().filter(|t| t.category == cat).collect();
-        list.get(self.sel_topic[self.sel_col]).map(|t| t.id.clone())
+        list.get(self.sel_topic[self.sel_col]).map(|t| (*t).clone())
     }
 
     pub fn open_detail(&mut self, db: &Database, topic_id: String) {
-        self.detail_topic = Repo::new(&db.con).get_topic(&topic_id).ok().flatten();
-        self.sel_sub = 0; self.sel_task = 0; self.task_scroll = 0;
+        // Prefer the already-loaded topic card; only hit DuckDB if it isn't cached.
+        self.detail_topic = self.topics.iter().find(|t| t.id == topic_id).cloned()
+            .or_else(|| Repo::new(&db.con).get_topic(&topic_id).ok().flatten());
+        self.sel_sub = 0; self.sub_scroll = 0; self.sel_task = 0; self.task_scroll = 0;
+        self.detail_focus = DetailFocus::Tasks;
         self.page = Page::Detail;
-        self.refresh_detail(db);
+        self.load_detail_children(db);
+    }
+
+    fn load_detail_children(&mut self, db: &Database) {
+        let Some(id) = self.detail_topic.as_ref().map(|t| t.id.clone()) else { return; };
+        let repo = Repo::new(&db.con);
+        self.subtopics = repo.list_subtopics(&id).unwrap_or_default();
+        let mut by_sub: std::collections::HashMap<String, Vec<Task>> = std::collections::HashMap::new();
+        for (sid, task) in repo.list_tasks_for_topic(&id).unwrap_or_default() {
+            by_sub.entry(sid).or_default().push(task);
+        }
+        self.tasks_by_sub = self.subtopics.iter()
+            .map(|s| by_sub.remove(&s.id).unwrap_or_default()).collect();
+        if self.subtopics.is_empty() {
+            self.sel_sub = 0;
+            self.detail_focus = DetailFocus::Subtopics;
+        } else if self.sel_sub >= self.subtopics.len() {
+            self.sel_sub = self.subtopics.len() - 1;
+        }
+        let tlen = self.tasks_by_sub.get(self.sel_sub).map(|v| v.len()).unwrap_or(0);
+        if self.sel_task >= tlen { self.sel_task = tlen.saturating_sub(1); }
     }
 
     pub fn set_page(&mut self, db: &Database, page: Page) {
@@ -201,7 +240,7 @@ impl App {
         self.page = page;
         match page {
             Page::Dashboard => { if self.dashboard_dirty { self.refresh_dashboard(db); } }
-            Page::Board => self.refresh_topics(db),
+            Page::Board => {} // topics are kept current by every mutation
             Page::Detail => self.refresh_detail(db),
         }
     }
@@ -273,31 +312,41 @@ impl App {
         let cat = CATEGORIES[self.sel_col].to_string();
         let count = self.topics.iter().filter(|t| t.category == cat).count();
         match key.code {
-            KeyCode::Left | KeyCode::Char('h') => self.sel_col = (self.sel_col + 2) % 3,
-            KeyCode::Right | KeyCode::Char('l') => self.sel_col = (self.sel_col + 1) % 3,
+            KeyCode::Left | KeyCode::Char('h') => {
+                self.sel_col = (self.sel_col + 2) % 3;
+                self.clamp_board_sel();
+            }
+            KeyCode::Right | KeyCode::Char('l') => {
+                self.sel_col = (self.sel_col + 1) % 3;
+                self.clamp_board_sel();
+            }
             KeyCode::Up | KeyCode::Char('k') => {
                 if count > 0 {
                     let i = &mut self.sel_topic[self.sel_col];
-                    *i = (*i + count - 1) % count;
-                    if *i < self.board_scroll[self.sel_col] { self.board_scroll[self.sel_col] = *i; }
+                    *i = i.saturating_sub(1);
                 }
             }
-            KeyCode::Down | KeyCode::Char('j') => { if count > 0 { let i = &mut self.sel_topic[self.sel_col]; *i = (*i + 1) % count; } }
+            KeyCode::Down | KeyCode::Char('j') => {
+                if count > 0 {
+                    let i = &mut self.sel_topic[self.sel_col];
+                    *i = (*i + 1).min(count - 1);
+                }
+            }
+            KeyCode::Home => { self.sel_topic[self.sel_col] = 0; }
+            KeyCode::End => { self.sel_topic[self.sel_col] = count.saturating_sub(1); }
             KeyCode::Enter => { if let Some(id) = self.selected_topic_id() { self.open_detail(db, id); } }
             KeyCode::Char('a') => self.modal = Some(Modal::AddTopic { category: cat, title: String::new(), desc: String::new(), field: 0 }),
             KeyCode::Char('e') => {
-                if let Some(id) = self.selected_topic_id() {
-                    if let Ok(Some(t)) = Repo::new(&db.con).get_topic(&id) {
-                        self.modal = Some(Modal::EditTopic { id, category: t.category, title: t.title, desc: t.description, field: 0 });
-                    }
+                if let Some(t) = self.selected_topic() {
+                    self.modal = Some(Modal::EditTopic { id: t.id, category: t.category, title: t.title, desc: t.description, field: 0 });
                 }
             }
             KeyCode::Char('d') => {
-                if let Some(id) = self.selected_topic_id() {
-                    if let Ok(Some(t)) = Repo::new(&db.con).get_topic(&id) {
-                        let (s, tk) = Repo::new(&db.con).topic_child_counts(&id).unwrap_or((0, 0));
-                        self.modal = Some(Modal::ConfirmDelete { kind: "topic".into(), id, label: t.title, detail: format!("Deletes {s} subtopic(s) and {tk} task(s).") });
-                    }
+                if let Some(t) = self.selected_topic() {
+                    self.modal = Some(Modal::ConfirmDelete {
+                        kind: "topic".into(), id: t.id, label: t.title,
+                        detail: format!("Deletes {} subtopic(s) and {} task(s).", t.subtopic_count, t.task_total),
+                    });
                 }
             }
             _ => {}
@@ -318,16 +367,30 @@ impl App {
                     self.modal = Some(Modal::AddSubtopic { topic_id: t.id.clone(), title: String::new(), desc: String::new(), field: 0 });
                 }
             }
-            KeyCode::Char('e') => {
-                if let Some(task) = self.current_task() {
-                    self.modal = Some(Modal::EditTask { id: task.id.clone(), title: task.title.clone(), date: task.task_date.to_string(), notes: task.notes.clone(), field: 0 });
+            KeyCode::Char('e') | KeyCode::Char('E') => match self.detail_focus {
+                DetailFocus::Subtopics => {
+                    if let Some(sub) = self.subtopics.get(self.sel_sub) {
+                        self.modal = Some(Modal::EditSubtopic { id: sub.id.clone(), title: sub.title.clone(), desc: sub.description.clone(), field: 0 });
+                    }
                 }
-            }
-            KeyCode::Char('d') => {
-                if let Some(task) = self.current_task() {
-                    self.modal = Some(Modal::ConfirmDelete { kind: "task".into(), id: task.id.clone(), label: task.title.clone(), detail: "This cannot be undone.".into() });
+                DetailFocus::Tasks => {
+                    if let Some(task) = self.current_task() {
+                        self.modal = Some(Modal::EditTask { id: task.id.clone(), title: task.title.clone(), date: task.task_date.to_string(), notes: task.notes.clone(), field: 0 });
+                    }
                 }
-            }
+            },
+            KeyCode::Char('d') | KeyCode::Char('D') => match self.detail_focus {
+                DetailFocus::Subtopics => {
+                    if let Some(sub) = self.subtopics.get(self.sel_sub) {
+                        self.modal = Some(Modal::ConfirmDelete { kind: "subtopic".into(), id: sub.id.clone(), label: sub.title.clone(), detail: format!("Deletes {} task(s).", sub.task_total) });
+                    }
+                }
+                DetailFocus::Tasks => {
+                    if let Some(task) = self.current_task() {
+                        self.modal = Some(Modal::ConfirmDelete { kind: "task".into(), id: task.id.clone(), label: task.title.clone(), detail: "This cannot be undone.".into() });
+                    }
+                }
+            },
             KeyCode::Char(' ') | KeyCode::Char('x') => {
                 if let Some(task) = self.current_task() {
                     let done = task.status != "completed";
@@ -342,26 +405,60 @@ impl App {
                     }
                 }
             }
-            KeyCode::Up | KeyCode::Char('k') => self.move_task_sel(-1),
-            KeyCode::Down | KeyCode::Char('j') => self.move_task_sel(1),
-            KeyCode::Left | KeyCode::Char('h') => { if self.sel_sub > 0 { self.sel_sub -= 1; self.sel_task = 0; self.task_scroll = 0; } }
-            KeyCode::Right | KeyCode::Char('l') => { if self.sel_sub + 1 < self.subtopics.len() { self.sel_sub += 1; self.sel_task = 0; self.task_scroll = 0; } }
-            KeyCode::Char('E') => {
-                if let Some(sub) = self.subtopics.get(self.sel_sub) {
-                    self.modal = Some(Modal::EditSubtopic { id: sub.id.clone(), title: sub.title.clone(), desc: sub.description.clone(), field: 0 });
+            KeyCode::Up | KeyCode::Char('k') => match self.detail_focus {
+                DetailFocus::Subtopics => self.move_sub_sel(-1),
+                DetailFocus::Tasks => self.move_task_sel(-1),
+            },
+            KeyCode::Down | KeyCode::Char('j') => match self.detail_focus {
+                DetailFocus::Subtopics => self.move_sub_sel(1),
+                DetailFocus::Tasks => self.move_task_sel(1),
+            },
+            KeyCode::Home => match self.detail_focus {
+                DetailFocus::Subtopics => { self.sel_sub = 0; self.sel_task = 0; self.task_scroll = 0; }
+                DetailFocus::Tasks => self.sel_task = 0,
+            },
+            KeyCode::End => match self.detail_focus {
+                DetailFocus::Subtopics => {
+                    self.sel_sub = self.subtopics.len().saturating_sub(1);
+                    self.sel_task = 0; self.task_scroll = 0;
                 }
-            }
-            KeyCode::Char('D') => {
-                if let Some(sub) = self.subtopics.get(self.sel_sub) {
-                    self.modal = Some(Modal::ConfirmDelete { kind: "subtopic".into(), id: sub.id.clone(), label: sub.title.clone(), detail: format!("Deletes {} task(s).", sub.task_total) });
+                DetailFocus::Tasks => {
+                    self.sel_task = self.tasks_by_sub.get(self.sel_sub).map(|v| v.len()).unwrap_or(0).saturating_sub(1);
                 }
-            }
+            },
+            KeyCode::Left | KeyCode::Char('h') => { self.detail_focus = DetailFocus::Subtopics; }
+            KeyCode::Right | KeyCode::Char('l') => { self.detail_focus = DetailFocus::Tasks; }
+            KeyCode::Enter => match self.detail_focus {
+                DetailFocus::Subtopics => self.detail_focus = DetailFocus::Tasks,
+                DetailFocus::Tasks => {}
+            },
             _ => {}
+        }
+    }
+
+    fn clamp_board_sel(&mut self) {
+        let cat = CATEGORIES[self.sel_col];
+        let count = self.topics.iter().filter(|t| t.category == cat).count();
+        if count == 0 { self.sel_topic[self.sel_col] = 0; }
+        else if self.sel_topic[self.sel_col] >= count { self.sel_topic[self.sel_col] = count - 1; }
+    }
+
+    fn move_sub_sel(&mut self, delta: i32) {
+        let len = self.subtopics.len();
+        if len == 0 { self.sel_sub = 0; return; }
+        let next = (self.sel_sub as i32 + delta).clamp(0, len as i32 - 1) as usize;
+        if next != self.sel_sub {
+            self.sel_sub = next;
+            self.sel_task = 0;
+            self.task_scroll = 0;
         }
     }
 
     fn current_task(&self) -> Option<Task> {
         self.tasks_by_sub.get(self.sel_sub).and_then(|v| v.get(self.sel_task)).cloned()
+    }
+    fn current_subtask_by_id(&self, id: &str) -> Option<Task> {
+        self.tasks_by_sub.iter().flatten().find(|t| t.id == id).cloned()
     }
     fn move_task_sel(&mut self, delta: i32) {
         let len = self.tasks_by_sub.get(self.sel_sub).map(|v| v.len()).unwrap_or(0);
@@ -379,6 +476,12 @@ impl App {
 
     // ---------- modal keyboard ----------
     fn handle_modal_key(&mut self, db: &Database, key: KeyEvent, modal: Modal) {
+        // Single-line fields must stay on one modal row so the visible cursor stays accurate.
+        const MAX_FIELD: usize = 60;
+        const MAX_DATE: usize = 10;
+        fn push_capped(s: &mut String, c: char, max: usize) {
+            if s.chars().count() < max { s.push(c); }
+        }
         if key.code == KeyCode::Esc { self.modal = None; self.status = "Cancelled.".into(); return; }
         match modal {
             Modal::Help | Modal::Info { .. } => {
@@ -393,7 +496,7 @@ impl App {
                 KeyCode::Tab => { field = (field + 1) % 2; self.modal = Some(Modal::CustomRange { start, end, field }); }
                 KeyCode::Backspace => { if field == 0 { start.pop(); } else { end.pop(); } self.modal = Some(Modal::CustomRange { start, end, field }); }
                 KeyCode::Char(c) if c.is_ascii_digit() || c == '-' => {
-                    if field == 0 { start.push(c); } else { end.push(c); }
+                    if field == 0 { push_capped(&mut start, c, MAX_DATE); } else { push_capped(&mut end, c, MAX_DATE); }
                     self.modal = Some(Modal::CustomRange { start, end, field });
                 }
                 KeyCode::Enter => match (NaiveDate::parse_from_str(start.trim(), "%Y-%m-%d"), NaiveDate::parse_from_str(end.trim(), "%Y-%m-%d")) {
@@ -410,7 +513,7 @@ impl App {
             Modal::AddTopic { category, mut title, mut desc, mut field } => match key.code {
                 KeyCode::Tab => { field = (field + 1) % 2; self.modal = Some(Modal::AddTopic { category, title, desc, field }); }
                 KeyCode::Backspace => { if field == 0 { title.pop(); } else { desc.pop(); } self.modal = Some(Modal::AddTopic { category, title, desc, field }); }
-                KeyCode::Char(c) => { if field == 0 { title.push(c); } else { desc.push(c); } self.modal = Some(Modal::AddTopic { category, title, desc, field }); }
+                KeyCode::Char(c) => { if field == 0 { push_capped(&mut title, c, MAX_FIELD); } else { push_capped(&mut desc, c, MAX_FIELD); } self.modal = Some(Modal::AddTopic { category, title, desc, field }); }
                 KeyCode::Enter => match Repo::new(&db.con).create_topic(&category, &title, &desc) {
                     Ok(_) => { self.after_mutation(db); self.status = "Topic added.".into(); }
                     Err(e) => { self.status = e.to_string(); self.modal = Some(Modal::AddTopic { category, title, desc, field }); }
@@ -420,7 +523,7 @@ impl App {
             Modal::EditTopic { id, category, mut title, mut desc, mut field } => match key.code {
                 KeyCode::Tab => { field = (field + 1) % 2; self.modal = Some(Modal::EditTopic { id, category, title, desc, field }); }
                 KeyCode::Backspace => { if field == 0 { title.pop(); } else { desc.pop(); } self.modal = Some(Modal::EditTopic { id, category, title, desc, field }); }
-                KeyCode::Char(c) => { if field == 0 { title.push(c); } else { desc.push(c); } self.modal = Some(Modal::EditTopic { id, category, title, desc, field }); }
+                KeyCode::Char(c) => { if field == 0 { push_capped(&mut title, c, MAX_FIELD); } else { push_capped(&mut desc, c, MAX_FIELD); } self.modal = Some(Modal::EditTopic { id, category, title, desc, field }); }
                 KeyCode::Enter => match Repo::new(&db.con).update_topic(&id, &title, &desc, &category) {
                     Ok(_) => { self.after_mutation(db); self.status = "Topic updated.".into(); }
                     Err(e) => { self.status = e.to_string(); self.modal = Some(Modal::EditTopic { id, category, title, desc, field }); }
@@ -430,7 +533,7 @@ impl App {
             Modal::AddSubtopic { topic_id, mut title, mut desc, mut field } => match key.code {
                 KeyCode::Tab => { field = (field + 1) % 2; self.modal = Some(Modal::AddSubtopic { topic_id, title, desc, field }); }
                 KeyCode::Backspace => { if field == 0 { title.pop(); } else { desc.pop(); } self.modal = Some(Modal::AddSubtopic { topic_id, title, desc, field }); }
-                KeyCode::Char(c) => { if field == 0 { title.push(c); } else { desc.push(c); } self.modal = Some(Modal::AddSubtopic { topic_id, title, desc, field }); }
+                KeyCode::Char(c) => { if field == 0 { push_capped(&mut title, c, MAX_FIELD); } else { push_capped(&mut desc, c, MAX_FIELD); } self.modal = Some(Modal::AddSubtopic { topic_id, title, desc, field }); }
                 KeyCode::Enter => match Repo::new(&db.con).create_subtopic(&topic_id, &title, &desc) {
                     Ok(_) => { self.after_mutation(db); self.status = "Subtopic added.".into(); }
                     Err(e) => { self.status = e.to_string(); self.modal = Some(Modal::AddSubtopic { topic_id, title, desc, field }); }
@@ -440,7 +543,7 @@ impl App {
             Modal::EditSubtopic { id, mut title, mut desc, mut field } => match key.code {
                 KeyCode::Tab => { field = (field + 1) % 2; self.modal = Some(Modal::EditSubtopic { id, title, desc, field }); }
                 KeyCode::Backspace => { if field == 0 { title.pop(); } else { desc.pop(); } self.modal = Some(Modal::EditSubtopic { id, title, desc, field }); }
-                KeyCode::Char(c) => { if field == 0 { title.push(c); } else { desc.push(c); } self.modal = Some(Modal::EditSubtopic { id, title, desc, field }); }
+                KeyCode::Char(c) => { if field == 0 { push_capped(&mut title, c, MAX_FIELD); } else { push_capped(&mut desc, c, MAX_FIELD); } self.modal = Some(Modal::EditSubtopic { id, title, desc, field }); }
                 KeyCode::Enter => match Repo::new(&db.con).update_subtopic(&id, &title, &desc) {
                     Ok(_) => { self.after_mutation(db); self.status = "Subtopic updated.".into(); }
                     Err(e) => { self.status = e.to_string(); self.modal = Some(Modal::EditSubtopic { id, title, desc, field }); }
@@ -450,7 +553,7 @@ impl App {
             Modal::AddTask { subtopic_id, mut title, mut date, mut notes, mut field } => match key.code {
                 KeyCode::Tab => { field = (field + 1) % 3; self.modal = Some(Modal::AddTask { subtopic_id, title, date, notes, field }); }
                 KeyCode::Backspace => { match field { 0 => { title.pop(); }, 1 => { date.pop(); }, 2 => { notes.pop(); }, _ => {} } self.modal = Some(Modal::AddTask { subtopic_id, title, date, notes, field }); }
-                KeyCode::Char(c) => { match field { 0 => title.push(c), 1 => { if c.is_ascii_digit() || c == '-' { date.push(c); } }, 2 => notes.push(c), _ => {} } self.modal = Some(Modal::AddTask { subtopic_id, title, date, notes, field }); }
+                KeyCode::Char(c) => { match field { 0 => push_capped(&mut title, c, MAX_FIELD), 1 => { if c.is_ascii_digit() || c == '-' { push_capped(&mut date, c, MAX_DATE); } }, 2 => push_capped(&mut notes, c, MAX_FIELD), _ => {} } self.modal = Some(Modal::AddTask { subtopic_id, title, date, notes, field }); }
                 KeyCode::Enter => {
                     let parsed = NaiveDate::parse_from_str(date.trim(), "%Y-%m-%d");
                     if let Ok(d) = parsed {
@@ -465,7 +568,7 @@ impl App {
             Modal::EditTask { id, mut title, mut date, mut notes, mut field } => match key.code {
                 KeyCode::Tab => { field = (field + 1) % 3; self.modal = Some(Modal::EditTask { id, title, date, notes, field }); }
                 KeyCode::Backspace => { match field { 0 => { title.pop(); }, 1 => { date.pop(); }, 2 => { notes.pop(); }, _ => {} } self.modal = Some(Modal::EditTask { id, title, date, notes, field }); }
-                KeyCode::Char(c) => { match field { 0 => title.push(c), 1 => { if c.is_ascii_digit() || c == '-' { date.push(c); } }, 2 => notes.push(c), _ => {} } self.modal = Some(Modal::EditTask { id, title, date, notes, field }); }
+                KeyCode::Char(c) => { match field { 0 => push_capped(&mut title, c, MAX_FIELD), 1 => { if c.is_ascii_digit() || c == '-' { push_capped(&mut date, c, MAX_DATE); } }, 2 => push_capped(&mut notes, c, MAX_FIELD), _ => {} } self.modal = Some(Modal::EditTask { id, title, date, notes, field }); }
                 KeyCode::Enter => {
                     let parsed = NaiveDate::parse_from_str(date.trim(), "%Y-%m-%d");
                     if let Ok(d) = parsed {
@@ -484,7 +587,7 @@ impl App {
         self.modal = None;
         self.dashboard_dirty = true;
         self.refresh_topics(db);
-        self.refresh_detail(db);
+        if self.page == Page::Detail { self.refresh_detail(db); }
     }
     pub fn apply_delete(&mut self, db: &Database, kind: &str, id: &str, label: &str) {
         let repo = Repo::new(&db.con);
@@ -500,7 +603,7 @@ impl App {
                 self.status = format!("Deleted {kind} '{label}'.");
                 self.dashboard_dirty = true;
                 self.refresh_topics(db);
-                self.refresh_detail(db);
+                if self.page == Page::Detail { self.refresh_detail(db); }
             }
             Err(e) => { self.status = format!("Delete failed: {e}"); self.modal = None; }
         }
@@ -561,10 +664,14 @@ impl App {
             }
             return;
         }
-        for (r, idx) in &hits.sub_items { if in_rect(*r, col, row) { self.sel_sub = *idx; self.sel_task = 0; self.task_scroll = 0; return; } }
+        for (r, idx) in &hits.sub_items { if in_rect(*r, col, row) {
+            if self.sel_sub != *idx { self.sel_sub = *idx; self.sel_task = 0; self.task_scroll = 0; }
+            self.detail_focus = DetailFocus::Tasks;
+            return;
+        } }
         for (r, id) in &hits.task_toggle { if in_rect(*r, col, row) {
-            if let Ok(Some(status)) = Repo::new(&db.con).con.query_row("SELECT status FROM tasks WHERE id=?", [id], |r| r.get::<_, String>(0)).map(Some) {
-                if Repo::new(&db.con).set_task_completed(id, status != "completed").is_ok() {
+            if let Some(task) = self.current_subtask_by_id(id) {
+                if Repo::new(&db.con).set_task_completed(id, task.status != "completed").is_ok() {
                     self.dashboard_dirty = true;
                     self.refresh_detail(db);
                     self.refresh_topics(db);
@@ -574,15 +681,13 @@ impl App {
             return;
         }}
         for (r, id) in &hits.task_edit { if in_rect(*r, col, row) {
-            let row = Repo::new(&db.con).con.query_row(
-                "SELECT title,CAST(task_date AS VARCHAR),notes FROM tasks WHERE id=?", [id],
-                |r| Ok((r.get::<_,String>(0)?, r.get::<_,String>(1)?, r.get::<_,String>(2)?)));
-            if let Ok((title, date, notes)) = row { self.modal = Some(Modal::EditTask { id: id.clone(), title, date, notes, field: 0 }); }
+            if let Some(task) = self.current_subtask_by_id(id) {
+                self.modal = Some(Modal::EditTask { id: id.clone(), title: task.title, date: task.task_date.to_string(), notes: task.notes, field: 0 });
+            }
             return;
         }}
         for (r, id) in &hits.task_del { if in_rect(*r, col, row) {
-            let label = Repo::new(&db.con).con.query_row("SELECT title FROM tasks WHERE id=?", [id], |r| r.get::<_,String>(0))
-                .unwrap_or_else(|_| "task".into());
+            let label = self.current_subtask_by_id(id).map(|t| t.title).unwrap_or_else(|| "task".into());
             self.modal = Some(Modal::ConfirmDelete { kind: "task".into(), id: id.clone(), label, detail: "This cannot be undone.".into() });
             return;
         }}

@@ -107,17 +107,20 @@ impl<'a> Repo<'a> {
     }
     pub fn list_topics(&self, category: Option<&str>) -> Result<Vec<Topic>> {
         let base = "SELECT t.id,t.category,t.title,t.description,
-            (SELECT COUNT(*) FROM subtopics s WHERE s.topic_id=t.id),
-            (SELECT COUNT(*) FROM tasks tk JOIN subtopics s2 ON s2.id=tk.subtopic_id WHERE s2.topic_id=t.id),
-            (SELECT COUNT(*) FROM tasks tk JOIN subtopics s2 ON s2.id=tk.subtopic_id WHERE s2.topic_id=t.id AND tk.status='completed')
-            FROM topics t";
+            COUNT(DISTINCT s.id),
+            COUNT(tk.id),
+            COUNT(tk.id) FILTER (WHERE tk.status='completed')
+            FROM topics t
+            LEFT JOIN subtopics s ON s.topic_id=t.id
+            LEFT JOIN tasks tk ON tk.subtopic_id=s.id";
+        let group = " GROUP BY t.id,t.category,t.title,t.description,t.created_at ORDER BY t.created_at,t.title";
         let mut out = Vec::new();
         if let Some(cat) = category {
-            let mut stmt = self.con.prepare(&format!("{base} WHERE t.category=? ORDER BY t.created_at,t.title"))?;
+            let mut stmt = self.con.prepare(&format!("{base} WHERE t.category=?{group}"))?;
             let rows = stmt.query_map([cat], |r| Ok(Topic{ id:r.get(0)?, category:r.get(1)?, title:r.get(2)?, description:r.get(3)?, subtopic_count:r.get(4)?, task_total:r.get(5)?, task_completed:r.get(6)? }))?;
             for r in rows { out.push(r?); }
         } else {
-            let mut stmt = self.con.prepare(&format!("{base} ORDER BY t.created_at,t.title"))?;
+            let mut stmt = self.con.prepare(&format!("{base}{group}"))?;
             let rows = stmt.query_map([], |r| Ok(Topic{ id:r.get(0)?, category:r.get(1)?, title:r.get(2)?, description:r.get(3)?, subtopic_count:r.get(4)?, task_total:r.get(5)?, task_completed:r.get(6)? }))?;
             for r in rows { out.push(r?); }
         }
@@ -125,10 +128,14 @@ impl<'a> Repo<'a> {
     }
     pub fn get_topic(&self, id: &str) -> Result<Option<Topic>> {
         let mut stmt = self.con.prepare("SELECT t.id,t.category,t.title,t.description,
-            (SELECT COUNT(*) FROM subtopics s WHERE s.topic_id=t.id),
-            (SELECT COUNT(*) FROM tasks tk JOIN subtopics s2 ON s2.id=tk.subtopic_id WHERE s2.topic_id=t.id),
-            (SELECT COUNT(*) FROM tasks tk JOIN subtopics s2 ON s2.id=tk.subtopic_id WHERE s2.topic_id=t.id AND tk.status='completed')
-            FROM topics t WHERE t.id=?")?;
+            COUNT(DISTINCT s.id),
+            COUNT(tk.id),
+            COUNT(tk.id) FILTER (WHERE tk.status='completed')
+            FROM topics t
+            LEFT JOIN subtopics s ON s.topic_id=t.id
+            LEFT JOIN tasks tk ON tk.subtopic_id=s.id
+            WHERE t.id=?
+            GROUP BY t.id,t.category,t.title,t.description")?;
         let row = stmt.query_row([id], |r| Ok(Topic{ id:r.get(0)?, category:r.get(1)?, title:r.get(2)?, description:r.get(3)?, subtopic_count:r.get(4)?, task_total:r.get(5)?, task_completed:r.get(6)? })).optional()?;
         Ok(row)
     }
@@ -137,11 +144,6 @@ impl<'a> Repo<'a> {
         self.con.execute("UPDATE topics SET title=?, description=?, category=?, updated_at=? WHERE id=?",
             params![clean_title(title)?, description.trim(), category, now_str(), id])?;
         Ok(())
-    }
-    pub fn topic_child_counts(&self, id: &str) -> Result<(i64,i64)> {
-        let subs: i64 = self.con.query_row("SELECT COUNT(*) FROM subtopics WHERE topic_id=?", [id], |r| r.get(0))?;
-        let tasks: i64 = self.con.query_row("SELECT COUNT(*) FROM tasks tk JOIN subtopics s ON s.id=tk.subtopic_id WHERE s.topic_id=?", [id], |r| r.get(0))?;
-        Ok((subs,tasks))
     }
     pub fn delete_topic(&self, id: &str) -> Result<()> {
         // manual child-first (duckdb FK behavior)
@@ -165,9 +167,13 @@ impl<'a> Repo<'a> {
     }
     pub fn list_subtopics(&self, topic_id: &str) -> Result<Vec<Subtopic>> {
         let mut stmt = self.con.prepare("SELECT s.id,s.topic_id,s.title,s.description,s.sort_order,
-            (SELECT COUNT(*) FROM tasks tk WHERE tk.subtopic_id=s.id),
-            (SELECT COUNT(*) FROM tasks tk WHERE tk.subtopic_id=s.id AND tk.status='completed')
-            FROM subtopics s WHERE s.topic_id=? ORDER BY s.sort_order,s.created_at")?;
+            COUNT(tk.id),
+            COUNT(tk.id) FILTER (WHERE tk.status='completed')
+            FROM subtopics s
+            LEFT JOIN tasks tk ON tk.subtopic_id=s.id
+            WHERE s.topic_id=?
+            GROUP BY s.id,s.topic_id,s.title,s.description,s.sort_order,s.created_at
+            ORDER BY s.sort_order,s.created_at")?;
         let rows = stmt.query_map([topic_id], |r| Ok(Subtopic{ id:r.get(0)?, title:r.get(2)?, description:r.get(3)?, task_total:r.get(5)?, task_completed:r.get(6)? }))?;
         let mut out = Vec::new(); for r in rows { out.push(r?); } Ok(out)
     }
@@ -203,11 +209,16 @@ impl<'a> Repo<'a> {
             params![id, subtopic_id, clean_title(title)?, notes.trim(), task_date.format("%Y-%m-%d").to_string(), now, now])?;
         Ok(id)
     }
-    pub fn list_tasks(&self, subtopic_id: &str) -> Result<Vec<Task>> {
-        let q = format!("{} WHERE tk.subtopic_id=? ORDER BY tk.task_date, tk.created_at", Self::TASK_SELECT);
-        let mut stmt = self.con.prepare(&q)?;
-        let rows = stmt.query_map([subtopic_id], Self::map_task_row)?;
-        let mut out=Vec::new(); for r in rows { out.push(r?); } Ok(out)
+    /// Fetch every task for a topic in one query, keyed by subtopic id (avoids N+1 on Detail).
+    pub fn list_tasks_for_topic(&self, topic_id: &str) -> Result<Vec<(String, Task)>> {
+        let mut stmt = self.con.prepare(
+            "SELECT tk.id, tk.subtopic_id, tk.title, tk.notes, CAST(tk.task_date AS VARCHAR), tk.status
+             FROM tasks tk JOIN subtopics s ON s.id=tk.subtopic_id
+             WHERE s.topic_id=? ORDER BY tk.task_date, tk.created_at")?;
+        let rows = stmt.query_map([topic_id], |r| Ok((r.get::<_, String>(1)?, Self::map_task_row(r)?)))?;
+        let mut out = Vec::new();
+        for r in rows { out.push(r?); }
+        Ok(out)
     }
     pub fn update_task(&self, id: &str, title: &str, task_date: NaiveDate, notes: &str) -> Result<()> {
         self.con.execute("UPDATE tasks SET title=?, task_date=?, notes=?, updated_at=? WHERE id=?",

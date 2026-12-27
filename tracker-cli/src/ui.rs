@@ -9,7 +9,7 @@ use ratatui::widgets::{Block, Borders, Clear, List, ListItem, Paragraph, Wrap};
 use ratatui::symbols;
 use ratatui::Frame;
 
-use crate::app::{App, Hitboxes, Modal, ModalAction, Page, RangeKind};
+use crate::app::{App, DetailFocus, Hitboxes, Modal, ModalAction, Page, RangeKind};
 use crate::clock::{draw_clock, format_hms};
 use crate::repo::{bucket_completions, bucket_series, category_label, CATEGORIES};
 use crate::theme;
@@ -39,18 +39,19 @@ pub fn draw(f: &mut Frame, app: &mut App, hits: &mut Hitboxes) {
 }
 
 fn draw_sidebar(f: &mut Frame, app: &App, hits: &mut Hitboxes, area: Rect) {
+    let clock_h = if area.height >= 28 { 14 } else { 11 };
     let rows = Layout::default().direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(2),  // title
-            Constraint::Length(17), // clock
-            Constraint::Length(3),  // pause + backup side by side
-            Constraint::Min(1),     // footer
+            Constraint::Length(1),       // title
+            Constraint::Length(clock_h), // clock
+            Constraint::Length(3),       // pause + backup side by side
+            Constraint::Min(5),          // keyboard shortcuts (always visible)
         ]).split(area);
 
-    f.render_widget(Paragraph::new(vec![
-        Line::from(Span::styled(" Path Tracker ", Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD))),
-        Line::from(Span::styled(" 1-year learning path", Style::default().fg(theme::muted()))),
-    ]).style(theme::surface()), rows[0]);
+    f.render_widget(Paragraph::new(Line::from(vec![
+        Span::styled(" Path Tracker", Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)),
+        Span::styled("  · 1y plan", Style::default().fg(theme::muted())),
+    ])).style(theme::surface()), rows[0]);
 
     draw_clock(f, rows[1], &app.tracker);
 
@@ -61,19 +62,102 @@ fn draw_sidebar(f: &mut Frame, app: &App, hits: &mut Hitboxes, area: Rect) {
     let pause_style = if app.tracker.paused {
         Style::default().bg(theme::warn()).fg(theme::bg()).add_modifier(Modifier::BOLD)
     } else { theme::surface_alt() };
-    let pause_label = if app.tracker.paused { " ▶ Resume " } else { " ⏸ Pause " };
+    let pause_label = if app.tracker.paused { "▶ Resume (p)" } else { "⏸ Pause (p)" };
     let block_style = Style::default().bg(theme::panel()).fg(theme::text());
     f.render_widget(Paragraph::new(pause_label).style(pause_style)
         .block(Block::default().borders(Borders::ALL).border_style(Style::default().fg(theme::border())).style(block_style))
         .alignment(Alignment::Center), actions[0]);
-    f.render_widget(Paragraph::new(" Backup ").style(theme::surface_alt())
+    f.render_widget(Paragraph::new("Backup (b)").style(theme::surface_alt())
         .block(Block::default().borders(Borders::ALL).border_style(Style::default().fg(theme::border())).style(block_style))
         .alignment(Alignment::Center), actions[1]);
 
-    f.render_widget(Paragraph::new(vec![
-        Line::from(Span::styled(" p pause  b backup", Style::default().fg(theme::muted()))),
-        Line::from(Span::styled(" ? keys  q quit", Style::default().fg(theme::muted()))),
-]).style(theme::surface()), rows[3]);
+    draw_shortcuts(f, app, rows[3]);
+}
+
+fn shortcut(k: &'static str, d: &'static str) -> Line<'static> {
+    Line::from(vec![
+        Span::styled(format!(" {k:<8}"), Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)),
+        Span::styled(d.to_string(), Style::default().fg(theme::text())),
+    ])
+}
+
+fn global_shortcuts_line() -> Line<'static> {
+    Line::from(vec![
+        Span::styled(" p", Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)),
+        Span::styled(" pause  ", Style::default().fg(theme::text())),
+        Span::styled("b", Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)),
+        Span::styled(" backup  ", Style::default().fg(theme::text())),
+        Span::styled("q", Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)),
+        Span::styled(" quit", Style::default().fg(theme::text())),
+    ])
+}
+
+fn shortcut_lines(app: &App) -> Vec<Line<'static>> {
+    let dim = |s: &'static str| Line::from(Span::styled(s.to_string(), Style::default().fg(theme::muted())));
+    if let Some(modal) = &app.modal {
+        return match modal {
+            Modal::ConfirmDelete { .. } => vec![
+                shortcut("y/Enter", "delete"),
+                shortcut("n/Esc", "cancel"),
+            ],
+            Modal::Help | Modal::Info { .. } => vec![
+                shortcut("Enter", "close"),
+                shortcut("Esc", "close"),
+            ],
+            _ => vec![
+                shortcut("Tab", "next field"),
+                shortcut("Enter", "save / apply"),
+                shortcut("Esc", "cancel"),
+                shortcut("Bksp", "delete char"),
+            ],
+        };
+    }
+    match app.page {
+        Page::Dashboard => vec![
+            shortcut("Tab", "switch view"),
+            shortcut("1-5", "time range"),
+            shortcut("←/→", "range · r refresh"),
+            shortcut("Enter", "open Board"),
+            global_shortcuts_line(),
+            shortcut("?", "all shortcuts"),
+            dim(" h/l = ←/→ · j/k = ↑/↓"),
+        ],
+        Page::Board => vec![
+            shortcut("←/→", "column (h/l)"),
+            shortcut("↑/↓", "topic (j/k)"),
+            shortcut("Enter", "open topic"),
+            shortcut("a/e/d", "add/edit/del"),
+            shortcut("Tab", "view · ? help"),
+            global_shortcuts_line(),
+            dim(" Click cards · Esc back"),
+        ],
+        Page::Detail => vec![
+            shortcut("↑/↓", "move in pane"),
+            shortcut("←/→", "switch pane"),
+            shortcut("Enter", "subtopic → tasks"),
+            shortcut("a/s", "task / subtopic"),
+            shortcut("Space", "done · e edit"),
+            Line::from(vec![
+                Span::styled(" d", Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)),
+                Span::styled(" del  ", Style::default().fg(theme::text())),
+                Span::styled("Esc", Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)),
+                Span::styled(" back  ", Style::default().fg(theme::text())),
+                Span::styled("?", Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)),
+                Span::styled(" help", Style::default().fg(theme::text())),
+            ]),
+            global_shortcuts_line(),
+            shortcut("Tab", "switch view"),
+        ],
+    }
+}
+
+fn draw_shortcuts(f: &mut Frame, app: &App, area: Rect) {
+    let block = Block::default().borders(Borders::ALL)
+        .border_style(Style::default().fg(theme::border_soft()))
+        .style(theme::surface())
+        .title(Span::styled(" Shortcuts ", Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)));
+    let lines = shortcut_lines(app);
+    f.render_widget(Paragraph::new(lines).block(block).style(theme::surface()), area);
 }
 
 fn draw_tabs(f: &mut Frame, app: &App, hits: &mut Hitboxes, area: Rect) {
@@ -104,62 +188,48 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
 
 // ---------- dashboard ----------
 fn draw_dashboard(f: &mut Frame, app: &App, hits: &mut Hitboxes, area: Rect) {
+    // Slim header: range tabs + date line (1 row each) and a 2-row KPI strip,
+    // leaving almost the entire body to the charts.
     let rows = Layout::default().direction(Direction::Vertical)
-        .constraints([Constraint::Length(4), Constraint::Length(5), Constraint::Min(8)])
+        .constraints([Constraint::Length(1), Constraint::Length(1), Constraint::Length(2), Constraint::Min(8)])
         .split(area);
 
-    // range tab row
-    let bar = Block::default().borders(Borders::ALL)
-        .border_style(Style::default().fg(theme::border_soft()))
-        .style(theme::surface())
-        .title(Span::styled(" Dashboard ", Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)));
-    f.render_widget(bar.clone(), rows[0]);
-    let inner = bar.inner(rows[0]);
-    let hrows = Layout::default().direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Length(1)]).split(inner);
     let cols = Layout::default().direction(Direction::Horizontal)
-        .constraints([Constraint::Ratio(1, 5); 5]).split(hrows[0]);
+        .constraints([Constraint::Ratio(1, 5); 5]).split(rows[0]);
     for (i, rk) in RangeKind::ALL.iter().enumerate() {
         let rect = cols[i];
         hits.range_tabs.push((rect, *rk));
         let active = app.range == *rk;
         let label = format!(" {} ", rk.label());
-        if active {
-            f.render_widget(Paragraph::new(label).style(theme::active_pill()).alignment(Alignment::Center), rect);
-        } else {
-            f.render_widget(Paragraph::new(label).style(theme::inactive_pill()).alignment(Alignment::Center), rect);
-        }
+        let style = if active { theme::active_pill() } else { theme::inactive_pill() };
+        f.render_widget(Paragraph::new(label).style(style).alignment(Alignment::Center), rect);
     }
     let (s_date, e_date) = app.current_range();
     let range_text = format!(" {} → {}   ·   {} ",
         s_date.format("%d %b"), e_date.format("%d %b"),
         if app.range == RangeKind::Custom { "Custom range" } else { "1-5 or h/l to switch" });
     f.render_widget(Paragraph::new(Span::styled(range_text, Style::default().fg(theme::muted())))
-        .alignment(Alignment::Center), hrows[1]);
+        .alignment(Alignment::Center), rows[1]);
 
-    // KPI blocks
     let k = &app.dashboard;
     let pct = if k.tasks_scheduled > 0 { (k.completed_scheduled * 100) / k.tasks_scheduled } else { 0 };
     let cards = [
         ("Focus", format_hms(k.total_seconds), theme::accent()),
         ("Done %", format!("{pct}%"), theme::good()),
         ("Tasks", k.completions_in_range.to_string(), theme::text()),
-        ("Streak", format!("{} days", k.streak_days), theme::warn()),
+        ("Streak", format!("{}d", k.streak_days), theme::warn()),
         ("Overdue", k.overdue_count.to_string(), theme::bad()),
     ];
     let kpis = Layout::default().direction(Direction::Horizontal)
-        .constraints([Constraint::Ratio(1, 5); 5]).split(rows[1]);
+        .constraints([Constraint::Ratio(1, 5); 5]).split(rows[2]);
     for (i, (label, val, color)) in cards.iter().enumerate() {
-        let block = Block::default().borders(Borders::ALL)
-            .border_style(Style::default().fg(theme::border_soft()))
-            .style(theme::surface());
         f.render_widget(Paragraph::new(vec![
-            Line::from(Span::styled(*label, Style::default().fg(theme::muted()))),
-            Line::from(Span::styled(val.clone(), Style::default().fg(*color).add_modifier(Modifier::BOLD))),
-        ]).block(block), kpis[i]);
+            Line::from(Span::styled(format!(" {label}"), Style::default().fg(theme::muted()))),
+            Line::from(Span::styled(format!(" {val}"), Style::default().fg(*color).add_modifier(Modifier::BOLD))),
+        ]).style(theme::surface()), kpis[i]);
     }
 
-    draw_charts(f, app, rows[2]);
+    draw_charts(f, app, rows[3]);
 }
 
 /// Render bars that fill the panel width, with value labels above each bar
@@ -172,10 +242,9 @@ fn vertical_bars(f: &mut Frame, area: Rect, title: &str, data: &[(String, u64)],
     if inner.height < 3 || inner.width < 3 || data.is_empty() { return; }
     let n = data.len();
     let slot = (inner.width as usize / n).max(1);
-    let bar_w = slot.saturating_sub(1).clamp(1, 8) as u16;
-    let plot_h = (inner.height - 2) as u64; // top row reserved for value labels
+    let bar_w = slot.saturating_sub(1).clamp(1, 12) as u16;
+    let plot_h = (inner.height - 2) as u64; // rows for bars + one value label row above the tallest
     let max_v = data.iter().map(|(_, v)| *v).max().unwrap_or(1).max(1);
-    let scale_max = max_v + max_v / 5 + 1;  // 20% headroom for labels
     let baseline = inner.y + inner.height - 2;
     let label_y = inner.y + inner.height - 1;
     let buf = f.buffer_mut();
@@ -183,23 +252,23 @@ fn vertical_bars(f: &mut Frame, area: Rect, title: &str, data: &[(String, u64)],
         let x0 = inner.x + (i * slot) as u16;
         if x0 >= inner.x + inner.width { break; }
         let w = bar_w.min(inner.x + inner.width - x0);
-        let bh = ((*val * plot_h) / scale_max).min(plot_h.saturating_sub(1)) as u16;
+        let bh = if *val == 0 { 0 } else { ((*val * plot_h) / max_v).max(1) as u16 };
         for dy in 0..bh {
             let y = baseline - dy;
             for dx in 0..w {
                 buf[(x0 + dx, y)].set_symbol("█").set_fg(color);
             }
         }
-        // numeric data label above the bar (only for non-zero values)
-        if *val > 0 && baseline >= bh + 1 {
-            let vy = baseline - bh - 1;
+        // numeric data label directly above the bar (only for non-zero values)
+        if *val > 0 {
+            let vy = baseline - bh;
             if vy >= inner.y {
                 let val_s = val.to_string();
                 let vx = x0 + w.saturating_sub(val_s.len() as u16) / 2;
                 for (k, ch) in val_s.chars().enumerate() {
                     let xx = vx + k as u16;
                     if xx < inner.x + inner.width {
-                        buf[(xx, vy)].set_symbol(&ch.to_string()).set_fg(theme::text()).set_bg(theme::panel());
+                        buf[(xx, vy)].set_symbol(&ch.to_string()).set_fg(color).set_bg(theme::panel());
                     }
                 }
             }
@@ -217,16 +286,24 @@ fn vertical_bars(f: &mut Frame, area: Rect, title: &str, data: &[(String, u64)],
 }
 
 fn draw_donut(f: &mut Frame, area: Rect, app: &App) {
-    let block = chart_block(" Category share ", theme::text());
+    let block = chart_block(" Category share ", theme::cat_color("theoretical"));
     f.render_widget(block.clone(), area);
     let inner = block.inner(area);
     if inner.height < 3 || inner.width < 10 { return; }
-    let cols = Layout::default().direction(Direction::Horizontal)
-        .constraints([Constraint::Length((inner.width / 2).min(11)), Constraint::Min(1)]).split(inner);
     let vals: Vec<(String, i64, ratatui::style::Color)> = app.dashboard.category_stats.iter()
         .map(|c| (match c.category.as_str() { "theoretical" => "Theor", "technical" => "Techn", _ => "Soft" }.to_string(), c.completed_scheduled, theme::cat_color(&c.category)))
         .collect();
-    let vals_for_legend = vals.clone();
+    let legend_lines: Vec<Line<'static>> = vals.iter().map(|(label, v, color)| {
+        Line::from(vec![
+            Span::styled(format!("● {label} "), Style::default().fg(*color).add_modifier(Modifier::BOLD)),
+            Span::styled(v.to_string(), Style::default().fg(theme::text())),
+        ])
+    }).collect();
+    let need_legend = legend_lines.iter().map(|l| l.width()).max().unwrap_or(0) as u16;
+    let legend_w = need_legend.min(inner.width.saturating_sub(4)).max(1);
+    let donut_w = inner.width.saturating_sub(legend_w);
+    let cols = Layout::default().direction(Direction::Horizontal)
+        .constraints([Constraint::Length(donut_w), Constraint::Length(legend_w)]).split(inner);
     let total: i64 = vals.iter().map(|(_, v, _)| *v).sum();
     let w = cols[0].width as f64;
     let h = (cols[0].height * 2) as f64;
@@ -263,14 +340,7 @@ fn draw_donut(f: &mut Frame, area: Rect, app: &App) {
             }
         });
     f.render_widget(canvas, cols[0]);
-    let mut legend = Vec::new();
-    for (label, v, color) in &vals_for_legend {
-        legend.push(Line::from(vec![
-            Span::styled(format!("● {label:<5} "), Style::default().fg(*color).add_modifier(Modifier::BOLD)),
-            Span::styled(v.to_string(), Style::default().fg(theme::muted())),
-        ]));
-    }
-    f.render_widget(Paragraph::new(legend).wrap(Wrap { trim: true }), cols[1]);
+    f.render_widget(Paragraph::new(legend_lines), cols[1]);
 }
 
 fn draw_weekday_panel(f: &mut Frame, area: Rect, app: &App) {
@@ -428,7 +498,7 @@ fn draw_detail(f: &mut Frame, app: &mut App, hits: &mut Hitboxes, area: Rect) {
     f.render_widget(header.clone(), rows[0]);
     let inner = header.inner(rows[0]);
     let cols = Layout::default().direction(Direction::Horizontal)
-        .constraints([Constraint::Length(10), Constraint::Min(10), Constraint::Length(17), Constraint::Length(24)])
+        .constraints([Constraint::Length(10), Constraint::Min(10), Constraint::Length(18)])
         .split(inner);
     hits.back_btn = cols[0];
     hits.add_sub_btn = cols[2];
@@ -439,45 +509,60 @@ fn draw_detail(f: &mut Frame, app: &mut App, hits: &mut Hitboxes, area: Rect) {
     f.render_widget(Paragraph::new(vec![
         Line::from(vec![
             Span::styled(category_label(&topic.category), Style::default().fg(color).add_modifier(Modifier::BOLD)),
-            Span::styled(format!("   {}/{} done ({pct}%)", topic.task_completed, topic.task_total), Style::default().fg(theme::muted())),
+            Span::styled(format!("  {}/{} ({pct}%)", topic.task_completed, topic.task_total), Style::default().fg(theme::muted())),
         ]),
         Line::from(Span::styled(topic.description.clone(), Style::default().fg(theme::muted()))),
     ]).wrap(Wrap { trim: true }), cols[1]);
     f.render_widget(Paragraph::new("+ Subtopic (s)").style(theme::inactive_pill())
         .block(Block::default().borders(Borders::ALL).border_style(Style::default().fg(theme::border_soft())))
         .alignment(Alignment::Center), cols[2]);
-    f.render_widget(Paragraph::new(" a add · e edit\nd delete · Space done\nE/D subtopic").style(Style::default().fg(theme::muted())), cols[3]);
 
     let body = Layout::default().direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(30), Constraint::Percentage(70)]).split(rows[1]);
-    let mut sub_items = Vec::new();
-    for (i, s) in app.subtopics.iter().enumerate() {
-        let sel = i == app.sel_sub;
-        sub_items.push(ListItem::new(Line::from(vec![
-            Span::styled(if sel { "▸ " } else { "  " }, Style::default().fg(theme::accent())),
-            Span::styled(s.title.clone(), Style::default().fg(if sel { theme::text() } else { theme::muted() })
-                .add_modifier(if sel { Modifier::BOLD } else { Modifier::empty() })),
-            Span::styled(format!("  {}/{}", s.task_completed, s.task_total), Style::default().fg(theme::muted())),
-        ])));
-    }
-    if sub_items.is_empty() {
-        sub_items.push(ListItem::new(Line::from(Span::styled("No subtopics. Press s or + Subtopic.", Style::default().fg(theme::muted())))));
-    }
+    let sub_focused = app.detail_focus == DetailFocus::Subtopics;
     let sub_block = Block::default().borders(Borders::ALL)
-        .border_style(Style::default().fg(theme::border_soft())).style(theme::surface())
-        .title(Span::styled(" Subtopics ", Style::default().fg(theme::text()).add_modifier(Modifier::BOLD)));
+        .border_style(Style::default().fg(if sub_focused { theme::accent() } else { theme::border_soft() }))
+        .style(theme::surface())
+        .title(Span::styled(
+            if sub_focused { " ▸ Subtopics " } else { " Subtopics " },
+            Style::default().fg(if sub_focused { theme::accent() } else { theme::text() }).add_modifier(Modifier::BOLD)));
+    f.render_widget(sub_block.clone(), body[0]);
     let sub_inner = sub_block.inner(body[0]);
-    f.render_widget(List::new(sub_items).block(sub_block), body[0]);
-    for i in 0..app.subtopics.len() {
-        if i < sub_inner.height as usize {
-            hits.sub_items.push((Rect::new(sub_inner.x, sub_inner.y + i as u16, sub_inner.width, 1), i));
+    let sub_vis = sub_inner.height as usize;
+    if sub_vis > 0 {
+        let len = app.subtopics.len();
+        if app.sel_sub < app.sub_scroll { app.sub_scroll = app.sel_sub; }
+        if app.sel_sub >= app.sub_scroll + sub_vis { app.sub_scroll = app.sel_sub + 1 - sub_vis; }
+        app.sub_scroll = app.sub_scroll.min(len.saturating_sub(sub_vis));
+    }
+    if app.subtopics.is_empty() {
+        f.render_widget(Paragraph::new("No subtopics.\nPress s or a to add.")
+            .style(Style::default().fg(theme::muted())).wrap(Wrap { trim: true }), sub_inner);
+    } else {
+        let mut sub_items = Vec::new();
+        for (i, s) in app.subtopics.iter().enumerate().skip(app.sub_scroll).take(sub_vis) {
+            let sel = i == app.sel_sub;
+            sub_items.push(ListItem::new(Line::from(vec![
+                Span::styled(if sel && sub_focused { "▸ " } else if sel { "• " } else { "  " },
+                    Style::default().fg(if sub_focused { theme::accent() } else { theme::muted() })),
+                Span::styled(s.title.clone(), Style::default().fg(if sel { theme::text() } else { theme::muted() })
+                    .add_modifier(if sel { Modifier::BOLD } else { Modifier::empty() })),
+                Span::styled(format!("  {}/{}", s.task_completed, s.task_total), Style::default().fg(theme::muted())),
+            ])).style(if sel { Style::default().bg(theme::panel_alt()) } else { Style::default() }));
+        }
+        f.render_widget(List::new(sub_items), sub_inner);
+        for vi in 0..app.subtopics.len().saturating_sub(app.sub_scroll).min(sub_vis) {
+            hits.sub_items.push((Rect::new(sub_inner.x, sub_inner.y + vi as u16, sub_inner.width, 1), vi + app.sub_scroll));
         }
     }
 
+    let task_focused = app.detail_focus == DetailFocus::Tasks;
     let sub_title = app.subtopics.get(app.sel_sub).map(|s| format!("— {}", s.title)).unwrap_or_default();
+    let task_title = if task_focused { "▸ Tasks" } else { "Tasks" };
     let task_block = Block::default().borders(Borders::ALL)
-        .border_style(Style::default().fg(theme::border_soft())).style(theme::surface())
-        .title(Span::styled(format!(" Tasks {sub_title} "), Style::default().fg(theme::text()).add_modifier(Modifier::BOLD)));
+        .border_style(Style::default().fg(if task_focused { theme::accent() } else { theme::border_soft() })).style(theme::surface())
+        .title(Span::styled(format!(" {task_title} {sub_title} "),
+            Style::default().fg(if task_focused { theme::accent() } else { theme::text() }).add_modifier(Modifier::BOLD)));
     f.render_widget(task_block.clone(), body[1]);
     let inner = task_block.inner(body[1]);
     let tasks = app.tasks_by_sub.get(app.sel_sub).cloned().unwrap_or_default();
@@ -519,13 +604,13 @@ fn draw_detail(f: &mut Frame, app: &mut App, hits: &mut Hitboxes, area: Rect) {
         let selected = i == app.sel_task;
         let bgc = if selected { theme::panel_alt() } else { theme::panel() };
         let cols = Layout::default().direction(Direction::Horizontal)
-            .constraints([Constraint::Length(5), Constraint::Min(8), Constraint::Length(8), Constraint::Length(8)])
+            .constraints([Constraint::Length(4), Constraint::Min(5), Constraint::Length(8), Constraint::Length(6)])
             .split(rect);
         hits.task_toggle.push((cols[0], t.id.clone()));
         hits.task_edit.push((cols[2], t.id.clone()));
         hits.task_del.push((cols[3], t.id.clone()));
         let (mark, mc) = if t.status == "completed" { ("[✓]", theme::good()) } else { ("[ ]", theme::muted()) };
-        f.render_widget(Paragraph::new(mark).style(Style::default().fg(mc).bg(bgc)), cols[0]);
+        f.render_widget(Paragraph::new(format!("{mark} ")).style(Style::default().fg(mc).bg(bgc)), cols[0]);
         let title_style = if t.status == "completed" {
             Style::default().fg(theme::muted()).add_modifier(Modifier::CROSSED_OUT)
         } else { Style::default().fg(theme::text()) };
@@ -535,8 +620,8 @@ fn draw_detail(f: &mut Frame, app: &mut App, hits: &mut Hitboxes, area: Rect) {
         ])];
         if !t.notes.is_empty() { lines.push(Line::from(Span::styled(t.notes.clone(), Style::default().fg(theme::muted())))); }
         f.render_widget(Paragraph::new(lines).style(Style::default().bg(bgc)), cols[1]);
-        f.render_widget(Paragraph::new("[edit]").style(Style::default().fg(theme::accent()).bg(bgc)), cols[2]);
-        f.render_widget(Paragraph::new("[del]").style(Style::default().fg(theme::bad()).bg(bgc)), cols[3]);
+        f.render_widget(Paragraph::new(" [edit]").style(Style::default().fg(theme::accent()).bg(bgc)), cols[2]);
+        f.render_widget(Paragraph::new(" [del]").style(Style::default().fg(theme::bad()).bg(bgc)), cols[3]);
     }
 }
 
@@ -546,9 +631,10 @@ fn modal_parts(modal: &Modal) -> (String, Vec<Line<'static>>, &'static str, &'st
         Modal::Help => ("Help".into(), vec![
             Line::from("Views: Tab / Shift+Tab cycle · F1 Dashboard · F2 Board · Esc back from Detail"),
             Line::from("Mouse: click tabs, range buttons, cards, [ ], [edit], [del]"),
-            Line::from("Dashboard: 1-5 range, h/l change range, r refresh, Enter → Board"),
-            Line::from("Board: h/l column, j/k topic, Enter open, a add, e edit, d delete"),
-            Line::from("Detail: s subtopic, a task, e/E edit, d/D delete, Space toggle done"),
+            Line::from("Dashboard: 1-5 range, ←/→ (h/l) range, r refresh, Enter → Board"),
+            Line::from("Board: ←/→ (h/l) column, ↑/↓ (j/k) topic, Enter open, a add, e edit, d delete"),
+            Line::from("Detail: ←/→ switch pane · ↑/↓ move item · Enter subtopic → tasks"),
+            Line::from("Detail: a add task (or subtopic if none) · s subtopic · Space done · e/d edit/delete"),
             Line::from("Global: p pause clock, b backup, ? help, Esc back/cancel, q quit"),
         ], "Close", ""),
         Modal::Info { title, body } => (title.clone(), vec![Line::from(body.clone())], "Close", ""),
@@ -591,11 +677,28 @@ fn modal_parts(modal: &Modal) -> (String, Vec<Line<'static>>, &'static str, &'st
 }
 
 fn field_line(label: &'static str, value: &str, active: bool) -> Line<'static> {
-    Line::from(vec![
+    let mut spans = vec![
         Span::styled(format!("{label}: "), Style::default().fg(theme::muted())),
         Span::styled(value.to_string(), Style::default().fg(if active { theme::accent() } else { theme::text() })
-            .add_modifier(if active { Modifier::UNDERLINED } else { Modifier::empty() })),
-    ])
+            .add_modifier(if active { Modifier::BOLD } else { Modifier::empty() })),
+    ];
+    if active {
+        spans.push(Span::styled("▌", Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)));
+    }
+    Line::from(spans)
+}
+
+fn active_modal_field(modal: &Modal) -> Option<usize> {
+    match modal {
+        Modal::CustomRange { field, .. }
+        | Modal::AddTopic { field, .. }
+        | Modal::EditTopic { field, .. }
+        | Modal::AddSubtopic { field, .. }
+        | Modal::EditSubtopic { field, .. }
+        | Modal::AddTask { field, .. }
+        | Modal::EditTask { field, .. } => Some(*field),
+        Modal::Help | Modal::Info { .. } | Modal::ConfirmDelete { .. } => None,
+    }
 }
 
 fn draw_modal(f: &mut Frame, hits: &mut Hitboxes, area: Rect, modal: &Modal) {
@@ -616,7 +719,17 @@ fn draw_modal(f: &mut Frame, hits: &mut Hitboxes, area: Rect, modal: &Modal) {
     let inner = block.inner(rect);
     let rows = Layout::default().direction(Direction::Vertical)
         .constraints([Constraint::Min(1), Constraint::Length(3)]).split(inner);
+    let active_field = active_modal_field(modal);
+    let cursor = active_field.and_then(|idx| lines.get(idx).map(|l| (idx, l.width())));
     f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), rows[0]);
+    if let Some((idx, width)) = cursor {
+        if rows[0].width > 0 && (idx as u16) < rows[0].height {
+            // The trailing "▌" marks the insertion point; place the real terminal cursor on it too.
+            let cx = rows[0].x + (width as u16).saturating_sub(1).min(rows[0].width - 1);
+            let cy = rows[0].y + idx as u16;
+            f.set_cursor_position((cx, cy));
+        }
+    }
 
     let btn_row = Layout::default().direction(Direction::Horizontal)
         .constraints([Constraint::Ratio(1, 3), Constraint::Ratio(1, 3), Constraint::Ratio(1, 3)]).split(rows[1]);

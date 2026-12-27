@@ -9,14 +9,15 @@ cd tracker-cli
 cargo run
 ```
 
-First build compiles bundled DuckDB and can take a few minutes.
+First build compiles bundled DuckDB and can take a few minutes (DuckDB is built optimized even in dev mode so the UI stays responsive).
 
 ## Features
 
-- Dashboard (first page): Daily / Weekly / Monthly / Yearly / Custom range, KPIs, completion/time charts, category + topic progress, today/overdue lists
-- Board: 3 segments — Theoretical / Technical / Soft Skills; add topics, open detail
-- Detail: subtopics + daywise tasks (add / edit / delete / mark completed)
-- Analog ticking clock (session-focused time) with pause/resume, persisted to DuckDB
+- Dashboard (first page): Daily / Weekly / Monthly / Yearly / Custom range, KPIs, colored charts with numeric labels, today/overdue lists
+- Board: 3 segments — Theoretical / Technical / Soft Skills; arrow-key topic navigation, add/edit/delete, open detail
+- Detail: subtopics + daywise tasks, `←/→` pane focus and `↑/↓` navigation across subtopics and tasks
+- Modals always show a visible text cursor in the active topic/subtopic/task field
+- Left sidebar always shows context-aware keyboard shortcuts, plus the ticking analog focus clock (persisted to DuckDB)
 - Mouse + keyboard controls (`?` for help inside the app)
 
 ## Data

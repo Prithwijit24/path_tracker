@@ -142,6 +142,95 @@ mod tests {
         assert!(text.contains("00:00:00"), "digital time clipped");
         assert!(text.contains("today"), "today line clipped");
         assert!(hits.pause_btn.width > 0 && hits.backup_btn.width > 0);
+        assert!(text.contains("Shortcuts"), "keyboard shortcuts panel must stay visible");
+        assert!(text.contains("switch view"), "shortcut hint missing at 80x24");
+    }
+
+    #[test]
+    fn arrow_navigation_moves_topics_subtopics_and_tasks() {
+        let db = temp_db();
+        let repo = Repo::new(&db.con);
+        let rust = repo.create_topic("technical", "Rust", "").unwrap();
+        repo.create_topic("technical", "Go", "").unwrap();
+        let s1 = repo.create_subtopic(&rust, "Ownership", "").unwrap();
+        let s2 = repo.create_subtopic(&rust, "Lifetimes", "").unwrap();
+        let today = Local::now().date_naive();
+        repo.create_task(&s1, "A", today, "").unwrap();
+        repo.create_task(&s1, "B", today, "").unwrap();
+        repo.create_task(&s2, "C", today, "").unwrap();
+        let mut app = App::new(&db).unwrap();
+        let key = |code: KeyCode| crossterm::event::KeyEvent::new(code, KeyModifiers::NONE);
+
+        // Board: Up/Down navigate topics in the selected column (no wrap).
+        app.set_page(&db, app::Page::Board);
+        assert_eq!(app.sel_col, 1);
+        app.handle_key(&db, key(KeyCode::Down));
+        assert_eq!(app.sel_topic[1], 1);
+        app.handle_key(&db, key(KeyCode::Down));
+        assert_eq!(app.sel_topic[1], 1, "Down clamps at last topic");
+        app.handle_key(&db, key(KeyCode::Up));
+        assert_eq!(app.sel_topic[1], 0);
+        let (board_text, _) = render(&mut app, 80, 24);
+        assert!(board_text.contains("Shortcuts") && board_text.contains("topic (j/k)"), "board shortcuts missing at 80x24");
+
+        // Detail: default focus is tasks; arrows navigate tasks.
+        app.open_detail(&db, rust.clone());
+        assert_eq!(app.detail_focus, app::DetailFocus::Tasks);
+        app.handle_key(&db, key(KeyCode::Down));
+        assert_eq!(app.sel_task, 1);
+        app.handle_key(&db, key(KeyCode::Up));
+        assert_eq!(app.sel_task, 0);
+
+        // Left/Right switch panes; Up/Down navigate subtopics; selection syncs tasks.
+        app.handle_key(&db, key(KeyCode::Left));
+        assert_eq!(app.detail_focus, app::DetailFocus::Subtopics);
+        app.handle_key(&db, key(KeyCode::Down));
+        assert_eq!(app.sel_sub, 1);
+        assert_eq!(app.sel_task, 0);
+        assert_eq!(app.tasks_by_sub[app.sel_sub][0].title, "C");
+        app.handle_key(&db, key(KeyCode::Up));
+        assert_eq!(app.sel_sub, 0);
+
+        // Enter on a subtopic moves focus to tasks.
+        app.handle_key(&db, key(KeyCode::Enter));
+        assert_eq!(app.detail_focus, app::DetailFocus::Tasks);
+
+        // Shortcuts panel follows context on Detail, even at 80x24.
+        let (text, _) = render(&mut app, 80, 24);
+        assert!(text.contains("move in pane") && text.contains("Esc back"), "detail shortcuts missing");
+    }
+
+    #[test]
+    fn modal_text_fields_show_visible_cursor() {
+        use ratatui::backend::Backend;
+        let db = temp_db();
+        let mut app = App::new(&db).unwrap();
+        app.set_page(&db, app::Page::Board);
+        let key = |code: KeyCode| crossterm::event::KeyEvent::new(code, KeyModifiers::NONE);
+        app.handle_key(&db, key(KeyCode::Char('a')));
+        for c in "Rust".chars() { app.handle_key(&db, key(KeyCode::Char(c))); }
+        assert!(app.modal.is_some());
+
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        let mut hits = Hitboxes::default();
+        terminal.draw(|f| ui::draw(f, &mut app, &mut hits)).unwrap();
+        let buf = terminal.backend().buffer().clone();
+        let text: String = (0..30).map(|y| (0..100).map(|x| buf[(x, y)].symbol()).collect::<String>()).collect::<Vec<_>>().join("\n");
+        assert!(text.contains("Title: Rust▌"), "active field cursor glyph missing");
+        assert!(text.contains("next field") && text.contains("save / apply"), "modal shortcuts missing");
+        let pos = terminal.backend_mut().get_cursor_position().unwrap();
+        assert_eq!((pos.x, pos.y), (26, 12), "terminal cursor must be placed on the active field");
+
+        // Tab moves the visible cursor to the next field and it follows typing.
+        app.handle_key(&db, key(KeyCode::Tab));
+        for c in "note".chars() { app.handle_key(&db, key(KeyCode::Char(c))); }
+        terminal.draw(|f| ui::draw(f, &mut app, &mut hits)).unwrap();
+        let buf = terminal.backend().buffer().clone();
+        let text: String = (0..30).map(|y| (0..100).map(|x| buf[(x, y)].symbol()).collect::<String>()).collect::<Vec<_>>().join("\n");
+        assert!(text.contains("Desc : note▌"), "cursor must follow Tab to the next field");
+        assert!(!text.contains("Title: Rust▌"), "previous field must lose the cursor");
+        let pos = terminal.backend_mut().get_cursor_position().unwrap();
+        assert_eq!((pos.x, pos.y), (26, 13), "terminal cursor must move with the active field");
     }
 
     #[test]
@@ -161,7 +250,8 @@ mod tests {
         assert_eq!(hits.task_del.len(), 1);
 
         app.handle_key(&db, crossterm::event::KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
-        assert_eq!(Repo::new(&db.con).list_tasks(&sid).unwrap()[0].status, "completed");
+        let tasks = Repo::new(&db.con).list_tasks_for_topic(&tid).unwrap();
+        assert_eq!(tasks.iter().find(|(sub, t)| sub == &sid && t.title == "Read book").unwrap().1.status, "completed");
         assert!(app.dashboard_dirty, "completion must invalidate dashboard");
     }
 
@@ -187,6 +277,71 @@ mod tests {
         let buckets = repo::bucket_series(&stats.series, 10);
         assert!(buckets.len() <= 10);
         assert_eq!(buckets.iter().map(|(_, v)| *v).sum::<i64>(), 3600);
+    }
+
+    #[test]
+    #[ignore = "diagnostic: prints per-operation timings"]
+    fn perf_probe() {
+        use std::time::Instant;
+        let db = temp_db();
+        let repo = Repo::new(&db.con);
+        let today = Local::now().date_naive();
+        for i in 0..12 {
+            let cat = ["theoretical", "technical", "soft_skills"][i % 3];
+            let tid = repo.create_topic(cat, &format!("Topic {i}"), "").unwrap();
+            for j in 0..3 {
+                let sid = repo.create_subtopic(&tid, &format!("Sub {j}"), "").unwrap();
+                for k in 0..4 {
+                    let t = repo.create_task(&sid, &format!("Task {k}"), today - chrono::Duration::days((i + k) as i64 % 9), "").unwrap();
+                    if k % 2 == 0 { repo.set_task_completed(&t, true).unwrap(); }
+                }
+            }
+            repo.add_usage(today - chrono::Duration::days(i as i64 % 20), 1800 + i as i64 * 300).unwrap();
+        }
+        let t0 = Instant::now();
+        let mut app = App::new(&db).unwrap();
+        println!("App::new: {:?}", t0.elapsed());
+        let key = |code: KeyCode| crossterm::event::KeyEvent::new(code, KeyModifiers::NONE);
+        // draw timings
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        let mut hits = Hitboxes::default();
+        let t = Instant::now();
+        for _ in 0..20 { terminal.draw(|f| ui::draw(f, &mut app, &mut hits)).unwrap(); }
+        println!("draw dashboard x20: {:?}", t.elapsed());
+        // range switches
+        for r in [KeyCode::Char('4'), KeyCode::Char('3'), KeyCode::Char('2'), KeyCode::Char('1')] {
+            let t = Instant::now();
+            app.handle_key(&db, key(r));
+            println!("range {:?}: {:?}", r, t.elapsed());
+        }
+        let t = Instant::now();
+        app.handle_key(&db, key(KeyCode::F(2)));
+        println!("open Board: {:?}", t.elapsed());
+        let t = Instant::now();
+        for _ in 0..10 { app.handle_key(&db, key(KeyCode::Down)); }
+        println!("10x board nav: {:?}", t.elapsed());
+        let t = Instant::now();
+        let tid = app.topics.iter().find(|t| t.category == "technical").unwrap().id.clone();
+        app.open_detail(&db, tid);
+        println!("open Detail: {:?}", t.elapsed());
+        let t = Instant::now();
+        for _ in 0..10 { app.handle_key(&db, key(KeyCode::Down)); }
+        println!("10x detail nav: {:?}", t.elapsed());
+        let t = Instant::now();
+        app.handle_key(&db, key(KeyCode::Char(' ')));
+        println!("toggle task: {:?}", t.elapsed());
+        let t = Instant::now();
+        app.handle_key(&db, key(KeyCode::Esc));
+        app.handle_key(&db, key(KeyCode::Char('a')));
+        for c in "some topic title".chars() { app.handle_key(&db, key(KeyCode::Char(c))); }
+        println!("open modal + type: {:?}", t.elapsed());
+        let t = Instant::now();
+        terminal.draw(|f| ui::draw(f, &mut app, &mut hits)).unwrap();
+        app.handle_key(&db, key(KeyCode::Enter));
+        println!("save topic: {:?}", t.elapsed());
+        let t = Instant::now();
+        for _ in 0..20 { terminal.draw(|f| ui::draw(f, &mut app, &mut hits)).unwrap(); }
+        println!("draw board x20: {:?}", t.elapsed());
     }
 
     #[test]
@@ -242,5 +397,13 @@ mod visual_dump {
         let tid = app.topics.iter().find(|t| t.category == "technical").unwrap().id.clone();
         app.open_detail(&db, tid);
         std::fs::write("/tmp/opencode/tui_detail.txt", frame(&mut app, 100, 30)).unwrap();
+        std::fs::write("/tmp/opencode/tui_detail_small.txt", frame(&mut app, 80, 24)).unwrap();
+        app.handle_key(&db, crossterm::event::KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        app.handle_key(&db, crossterm::event::KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
+        for c in "Distributed Systems".chars() {
+            app.handle_key(&db, crossterm::event::KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        std::fs::write("/tmp/opencode/tui_modal.txt", frame(&mut app, 100, 30)).unwrap();
+        std::fs::write("/tmp/opencode/tui_modal_small.txt", frame(&mut app, 80, 24)).unwrap();
     }
 }
