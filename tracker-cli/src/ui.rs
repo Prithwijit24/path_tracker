@@ -304,14 +304,13 @@ fn draw_category_kpi_row(
 
 fn draw_dashboard(f: &mut Frame, app: &mut App, hits: &mut Hitboxes, area: Rect) {
     // Slim header (range tabs + date), 3 per-category KPI rows, then charts.
-    let compact_cat_rows = area.height < 26;
-    let kpi_h = if compact_cat_rows { 3 } else { 11 };
-    let rows = Layout::default().direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Length(kpi_h), Constraint::Min(4)])
+    let kpi_h = if area.height < 26 { 3 } else { 11 };
+    let gap1 = Layout::default().direction(Direction::Vertical)
+        .constraints([Constraint::Length(1), Constraint::Length(kpi_h), Constraint::Min(1)])
         .split(area);
 
     let header = Layout::default().direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(72), Constraint::Percentage(28)]).split(rows[0]);
+        .constraints([Constraint::Percentage(72), Constraint::Percentage(28)]).split(gap1[0]);
     let cols = Layout::default().direction(Direction::Horizontal)
         .constraints([Constraint::Ratio(1, 5); 5]).split(header[0]);
     for (i, rk) in RangeKind::ALL.iter().enumerate() {
@@ -335,21 +334,13 @@ fn draw_dashboard(f: &mut Frame, app: &mut App, hits: &mut Hitboxes, area: Rect)
     f.render_widget(Paragraph::new(Span::styled(range_text, Style::default().fg(theme::muted())))
         .alignment(Alignment::Right), header[1]);
 
-    let cat_row_h = if compact_cat_rows { 1 } else { 3 };
-    let kpi_rows: Vec<Rect> = if compact_cat_rows {
+    let cat_row_h = if kpi_h == 3 { 1 } else { 3 };
+    let kpi_rows: Vec<Rect> = if kpi_h == 3 {
         Layout::default().direction(Direction::Vertical)
-            .constraints([Constraint::Length(cat_row_h); 3]).split(rows[1]).to_vec()
+            .constraints([Constraint::Length(cat_row_h); 3]).split(gap1[1]).to_vec()
     } else {
-        // 3 KPI rows (3 lines each) with 1-line breathing gaps between them = 11 lines total
-        let layout = Layout::default().direction(Direction::Vertical)
-            .constraints([
-                Constraint::Length(cat_row_h),
-                Constraint::Length(1),
-                Constraint::Length(cat_row_h),
-                Constraint::Length(1),
-                Constraint::Length(cat_row_h),
-            ]).split(rows[1]);
-        vec![layout[0], layout[2], layout[4]]
+        Layout::default().direction(Direction::Vertical)
+            .constraints([Constraint::Length(cat_row_h); 3]).split(gap1[1]).to_vec()
     };
 
     let focus_total = app.dashboard.total_seconds;
@@ -367,7 +358,7 @@ fn draw_dashboard(f: &mut Frame, app: &mut App, hits: &mut Hitboxes, area: Rect)
         draw_category_kpi_row(f, row, cat, &stat, &focus_value);
     }
 
-    draw_charts(f, app, hits, rows[2]);
+    draw_charts(f, app, hits, gap1[2]);
 }
 
 /// Render bars that fill the panel width, with value labels above each bar
@@ -1170,10 +1161,10 @@ fn draw_charts(f: &mut Frame, app: &mut App, hits: &mut Hitboxes, area: Rect) {
         draw_category_box(f, app, hits, bottom[i], i, cat, focus_cat, focus_pane);
     }
     // Subtle breathing separator between adjacent boxes: soften the right
-    // border of each box (except the last) into a quiet gap so the row
-    // reads as three distinct cards instead of one cramped strip.
+    // border of each box (except the last) into a quiet panel_alt gap so the
+    // row reads as three distinct cards instead of one cramped strip.
     if bottom.len() >= 2 {
-        let mut buf = f.buffer_mut();
+        let buf = f.buffer_mut();
         for i in 0..bottom.len() - 1 {
             let rx = bottom[i].x + bottom[i].width - 1;
             for y in bottom[i].y..bottom[i].y + bottom[i].height {
