@@ -224,6 +224,55 @@ mod tests {
     }
 
     #[test]
+    fn category_share_centres_pie_and_puts_legend_on_top() {
+        let db = temp_db();
+        let repo = Repo::new(&db.con);
+        let today = Local::now().date_naive();
+        for (cat, title) in [("theoretical", "Theory"), ("technical", "Rust"), ("soft_skills", "Comms")] {
+            let tid = repo.create_topic(cat, title, "").unwrap();
+            let sid = repo.create_subtopic(&tid, "Core", "").unwrap();
+            let task = repo.create_task(&sid, "Read", today, "").unwrap();
+            repo.set_task_completed(&task, true).unwrap();
+        }
+        let mut app = App::new(&db).unwrap();
+        for (w, h) in [(100u16, 30u16), (80, 24)] {
+            let (text, _) = render(&mut app, w, h);
+            let lines: Vec<Vec<char>> = text.lines().map(|l| l.chars().collect()).collect();
+            let title_row = lines.iter().position(|l| l.iter().collect::<String>().contains("Category share"))
+                .unwrap_or_else(|| panic!("Category share panel missing at {w}x{h}"));
+            let title_col = lines[title_row].windows(14)
+                .position(|w| w.iter().collect::<String>() == "Category share")
+                .unwrap();
+            let left = lines[title_row][..title_col].iter().rposition(|c| *c == '┌')
+                .unwrap_or_else(|| panic!("left border missing at {w}x{h}"));
+            let right = title_col + lines[title_row][title_col..].iter().position(|c| *c == '┐')
+                .unwrap_or_else(|| panic!("right border missing at {w}x{h}"));
+            let legend: String = lines[title_row + 1][left + 1..right].iter().collect();
+            assert_eq!(legend.matches('●').count(), 3, "all categories in legend at {w}x{h}: {legend:?}");
+            assert_eq!(legend.matches('1').count(), 3, "legend values missing at {w}x{h}: {legend:?}");
+            let lead = legend.chars().take_while(|c| *c == ' ').count();
+            let trail = legend.chars().rev().take_while(|c| *c == ' ').count();
+            assert!(lead.abs_diff(trail) <= 1, "legend not centred at {w}x{h}: {legend:?}");
+
+            let mut pie_rows = 0;
+            for row in &lines[title_row + 2..] {
+                if row.get(left) == Some(&'└') { break; }
+                let seg = &row[left + 1..right];
+                let cols: Vec<usize> = seg.iter().enumerate()
+                    .filter(|(_, c)| ('\u{2800}'..='\u{28ff}').contains(c))
+                    .map(|(i, _)| i).collect();
+                if cols.is_empty() { continue; }
+                pie_rows += 1;
+                let lo = *cols.iter().min().unwrap();
+                let right_gap = seg.len() - 1 - cols.iter().max().unwrap();
+                assert!(lo.abs_diff(right_gap) <= 1,
+                    "donut off-centre at {w}x{h}: left gap {lo}, right gap {right_gap}");
+            }
+            assert!(pie_rows >= 2, "donut must render below the legend at {w}x{h}");
+        }
+    }
+
+    #[test]
     fn modal_text_fields_show_visible_cursor() {
         use ratatui::backend::Backend;
         let db = temp_db();

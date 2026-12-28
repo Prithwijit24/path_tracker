@@ -315,27 +315,70 @@ fn draw_donut(f: &mut Frame, area: Rect, app: &App) {
     let block = chart_block(" Category share ", theme::cat_color("theoretical"));
     f.render_widget(block.clone(), area);
     let inner = block.inner(area);
-    if inner.height < 3 || inner.width < 10 { return; }
+    if inner.height < 2 || inner.width < 8 { return; }
+
     let vals: Vec<(String, i64, ratatui::style::Color)> = app.dashboard.category_stats.iter()
-        .map(|c| (match c.category.as_str() { "theoretical" => "Theor", "technical" => "Techn", _ => "Soft" }.to_string(), c.completed_scheduled, theme::cat_color(&c.category)))
+        .map(|c| (c.category.clone(), c.completed_scheduled, theme::cat_color(&c.category)))
         .collect();
-    let legend_lines: Vec<Line<'static>> = vals.iter().map(|(label, v, color)| {
-        Line::from(vec![
-            Span::styled(format!("● {label} "), Style::default().fg(*color).add_modifier(Modifier::BOLD)),
-            Span::styled(v.to_string(), Style::default().fg(theme::text())),
-        ])
+
+    // Legend sits horizontally along the top, using the longest labels that fit.
+    // Category order matches repo::CATEGORIES.
+    let modes: [(&[&str; 3], &str, bool); 4] = [
+        (&["Theor", "Tech", "Soft"], "  ", true),
+        (&["Theor", "Tech", "Soft"], " ", false),
+        (&["Theo", "Tech", "Soft"], " ", false),
+        (&["Th", "Te", "So"], " ", false),
+    ];
+    let build_items = |labels: &[&str; 3], spaced: bool| -> Vec<String> {
+        vals.iter().enumerate().map(|(i, (_, v, _))| {
+            if spaced { format!("● {} {}", labels[i], v) } else { format!("●{}{}", labels[i], v) }
+        }).collect()
+    };
+    let (items, sep) = modes.iter()
+        .map(|(labels, sep, spaced)| (build_items(labels, *spaced), *sep))
+        .find(|(items, sep)| {
+            let width: usize = items.iter().map(|s| s.chars().count()).sum::<usize>()
+                + sep.chars().count() * items.len().saturating_sub(1);
+            width <= inner.width as usize
+        })
+        .unwrap_or_else(|| (build_items(&["Th", "Te", "So"], false), " "));
+
+    // Greedy wrap into centered lines if even the shortest legend is too wide.
+    let sep_w = sep.chars().count();
+    let mut legend_lines_idx: Vec<Vec<usize>> = vec![Vec::new()];
+    let mut line_w = 0usize;
+    for (i, item) in items.iter().enumerate() {
+        let w = item.chars().count();
+        let extra = if line_w == 0 { w } else { sep_w + w };
+        if line_w > 0 && line_w + extra > inner.width as usize {
+            legend_lines_idx.push(Vec::new());
+            line_w = 0;
+        }
+        let cur = legend_lines_idx.last_mut().unwrap();
+        line_w += if cur.is_empty() { w } else { sep_w + w };
+        cur.push(i);
+    }
+    let legend_h = (legend_lines_idx.len() as u16).clamp(1, inner.height.saturating_sub(1).max(1));
+    let legend: Vec<Line<'static>> = legend_lines_idx.iter().take(legend_h as usize).map(|line| {
+        let mut spans = Vec::new();
+        for (k, &idx) in line.iter().enumerate() {
+            if k > 0 { spans.push(Span::styled(sep.to_string(), Style::default().fg(theme::muted()))); }
+            spans.push(Span::styled(items[idx].clone(), Style::default().fg(vals[idx].2).add_modifier(Modifier::BOLD)));
+        }
+        Line::from(spans)
     }).collect();
-    let need_legend = legend_lines.iter().map(|l| l.width()).max().unwrap_or(0) as u16;
-    let legend_w = need_legend.min(inner.width.saturating_sub(4)).max(1);
-    let donut_w = inner.width.saturating_sub(legend_w);
-    let cols = Layout::default().direction(Direction::Horizontal)
-        .constraints([Constraint::Length(donut_w), Constraint::Length(legend_w)]).split(inner);
+    let rows = Layout::default().direction(Direction::Vertical)
+        .constraints([Constraint::Length(legend_h), Constraint::Min(1)]).split(inner);
+    f.render_widget(Paragraph::new(legend).alignment(Alignment::Center), rows[0]);
+
+    let pie = rows[1];
+    if pie.height < 1 || pie.width < 4 { return; }
     let total: i64 = vals.iter().map(|(_, v, _)| *v).sum();
-    let w = cols[0].width as f64;
-    let h = (cols[0].height * 2) as f64;
+    let w = pie.width as f64;
+    let h = (pie.height * 2) as f64;
     let cx = (w - 1.0) / 2.0;
     let cy = (h - 1.0) / 2.0;
-    let r = ((w.min(h) - 1.0) / 2.0).max(2.0);
+    let r = ((w.min(h) - 1.0) / 2.0).max(1.0);
     let canvas = Canvas::default()
         .background_color(theme::panel())
         .marker(symbols::Marker::Braille)
@@ -365,8 +408,7 @@ fn draw_donut(f: &mut Frame, area: Rect, app: &App) {
                 start += span;
             }
         });
-    f.render_widget(canvas, cols[0]);
-    f.render_widget(Paragraph::new(legend_lines), cols[1]);
+    f.render_widget(canvas, pie);
 }
 
 fn draw_weekday_panel(f: &mut Frame, area: Rect, app: &App) {
