@@ -6,7 +6,7 @@ mod theme;
 mod ui;
 
 use anyhow::Result;
-use crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event};
+use crossterm::event::{self, Event};
 use crossterm::execute;
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen};
 use ratatui::backend::CrosstermBackend;
@@ -27,10 +27,11 @@ fn main() -> Result<()> {
 
     enable_raw_mode()?;
     let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
-    // Mouse capture also turns on pointer-motion reports (mode 1003). Turn that
-    // off: only clicks and wheel matter, so idle motion no longer wakes the app.
-    write!(stdout, "\x1b[?1003l")?;
+    execute!(stdout, EnterAlternateScreen)?;
+    // Enable only click/wheel reports (mode 1000) with SGR coordinates (1006).
+    // Do not use EnableMouseCapture: it turns on motion modes 1002/1003, and
+    // turning 1003 off later disables mouse tracking entirely in many terminals.
+    write!(stdout, "\x1b[?1000h\x1b[?1006h")?;
     stdout.flush()?;
     let mut terminal = Terminal::new(CrosstermBackend::new(stdout))?;
 
@@ -41,7 +42,8 @@ fn main() -> Result<()> {
     let res = run(&mut terminal, &db, &mut app, &mut hits, tick_rate, &mut last_tick);
 
     disable_raw_mode()?;
-    execute!(terminal.backend_mut(), LeaveAlternateScreen, DisableMouseCapture)?;
+    write!(terminal.backend_mut(), "\x1b[?1006l\x1b[?1000l")?;
+    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
     terminal.show_cursor()?;
 
     // graceful shutdown: persist final seconds and close the session
