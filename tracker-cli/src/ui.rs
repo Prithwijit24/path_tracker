@@ -324,8 +324,8 @@ fn draw_donut(f: &mut Frame, area: Rect, app: &App) {
     // Legend sits horizontally along the top, using the longest labels that fit.
     // Category order matches repo::CATEGORIES.
     let modes: [(&[&str; 3], &str, bool); 4] = [
-        (&["Theor", "Tech", "Soft"], "  ", true),
-        (&["Theor", "Tech", "Soft"], " ", false),
+        (&["Theory", "Tech", "Soft"], "  ", true),
+        (&["Theory", "Tech", "Soft"], " ", false),
         (&["Theo", "Tech", "Soft"], " ", false),
         (&["Th", "Te", "So"], " ", false),
     ];
@@ -378,7 +378,7 @@ fn draw_donut(f: &mut Frame, area: Rect, app: &App) {
     let h = (pie.height * 2) as f64;
     let cx = (w - 1.0) / 2.0;
     let cy = (h - 1.0) / 2.0;
-    let r = ((w.min(h) - 1.0) / 2.0).max(1.0);
+    let r = (((w.min(h) - 1.0) / 2.0) * 0.72).max(1.0);
     let canvas = Canvas::default()
         .background_color(theme::panel())
         .marker(symbols::Marker::Braille)
