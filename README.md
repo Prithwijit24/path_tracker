@@ -2,6 +2,9 @@
 
 A keyboard-centric + mouse-clickable terminal (TUI) learning-path tracker, backed by local DuckDB.
 
+<img width="1919" height="1045" alt="image" src="https://github.com/user-attachments/assets/3ff992ab-b99d-4ca9-99b9-75c757e50986" />
+
+
 ## Run
 
 ```bash
