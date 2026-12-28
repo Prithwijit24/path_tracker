@@ -305,7 +305,7 @@ fn draw_category_kpi_row(
 fn draw_dashboard(f: &mut Frame, app: &mut App, hits: &mut Hitboxes, area: Rect) {
     // Slim header (range tabs + date), 3 per-category KPI rows, then charts.
     let compact_cat_rows = area.height < 26;
-    let kpi_h = if compact_cat_rows { 3 } else { 9 };
+    let kpi_h = if compact_cat_rows { 3 } else { 11 };
     let rows = Layout::default().direction(Direction::Vertical)
         .constraints([Constraint::Length(1), Constraint::Length(kpi_h), Constraint::Min(4)])
         .split(area);
@@ -340,7 +340,7 @@ fn draw_dashboard(f: &mut Frame, app: &mut App, hits: &mut Hitboxes, area: Rect)
         Layout::default().direction(Direction::Vertical)
             .constraints([Constraint::Length(cat_row_h); 3]).split(rows[1]).to_vec()
     } else {
-        // 3 KPI rows with breathing-space gaps between them
+        // 3 KPI rows (3 lines each) with 1-line breathing gaps between them = 11 lines total
         let layout = Layout::default().direction(Direction::Vertical)
             .constraints([
                 Constraint::Length(cat_row_h),
@@ -1137,7 +1137,7 @@ fn draw_charts(f: &mut Frame, app: &mut App, hits: &mut Hitboxes, area: Rect) {
         top_h = top_h.min(area.height - min_bottom);
     }
     let rows = Layout::default().direction(Direction::Vertical)
-        .constraints([Constraint::Length(top_h), Constraint::Min(1)]).split(area);
+        .constraints([Constraint::Length(top_h), Constraint::Length(1), Constraint::Min(1)]).split(area);
 
     let top_constraints = if rows[0].width >= 70 {
         [Constraint::Ratio(7, 16), Constraint::Ratio(4, 16), Constraint::Ratio(5, 16)]
@@ -1160,12 +1160,26 @@ fn draw_charts(f: &mut Frame, app: &mut App, hits: &mut Hitboxes, area: Rect) {
     }
     draw_donut(f, top[2], app);
 
+    // 3 equal category boxes. 1-column breathing gaps between them are
+    // drawn as subtle separator lines so the boxes stay maximally wide.
     let bottom = Layout::default().direction(Direction::Horizontal)
-        .constraints([Constraint::Ratio(1, 3); 3]).split(rows[1]);
+        .constraints([Constraint::Ratio(1, 3); 3]).split(rows[2]);
     let focus_cat = app.dash_focus_cat;
     let focus_pane = app.dash_focus_pane;
     for (i, cat) in CATEGORIES.iter().enumerate() {
         draw_category_box(f, app, hits, bottom[i], i, cat, focus_cat, focus_pane);
+    }
+    // Subtle breathing separator between adjacent boxes: soften the right
+    // border of each box (except the last) into a quiet gap so the row
+    // reads as three distinct cards instead of one cramped strip.
+    if bottom.len() >= 2 {
+        let mut buf = f.buffer_mut();
+        for i in 0..bottom.len() - 1 {
+            let rx = bottom[i].x + bottom[i].width - 1;
+            for y in bottom[i].y..bottom[i].y + bottom[i].height {
+                buf[(rx, y)].set_symbol(" ").set_fg(theme::panel()).set_bg(theme::panel_alt());
+            }
+        }
     }
 }
 
