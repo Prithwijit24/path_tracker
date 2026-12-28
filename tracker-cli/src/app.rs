@@ -47,6 +47,7 @@ pub enum Modal {
     AddTask { subtopic_id: String, title: String, date: String, notes: String, field: usize },
     EditTask { id: String, title: String, date: String, notes: String, field: usize },
     ConfirmDelete { kind: String, id: String, label: String, detail: String },
+    AddBook { title: String },
     CustomRange { start: String, end: String, field: usize },
     Help,
     Info { title: String, body: String },
@@ -72,6 +73,9 @@ pub struct Hitboxes {
     pub task_edit: Vec<(Rect, String)>,
     pub task_del: Vec<(Rect, String)>,
     pub dash_panes: Vec<(Rect, usize, DashPane)>,
+    pub blur_btn: Rect,
+    pub book_add_btn: Rect,
+    pub book_list: Rect,
     pub modal_buttons: Vec<(Rect, ModalAction)>,
 }
 
@@ -85,6 +89,8 @@ pub struct App {
     pub custom_start: NaiveDate,
     pub custom_end: NaiveDate,
     pub topics: Vec<Topic>,
+    pub books: Vec<String>,
+    pub book_scroll: usize,
     pub sel_col: usize,
     pub sel_topic: [usize; 3],
     pub board_scroll: [usize; 3],
@@ -108,6 +114,7 @@ pub struct App {
     pub status: String,
     pub modal: Option<Modal>,
     pub should_quit: bool,
+    pub screen_blurred: bool,
     pub last_click: Option<(Instant, u16, u16)>,
 }
 
@@ -119,10 +126,10 @@ impl App {
         let session_id = repo.start_session().unwrap_or_else(|_| uuid::Uuid::new_v4().to_string());
         let mut app = Self {
             page: Page::Dashboard,
-            range: RangeKind::Weekly,
+            range: RangeKind::Daily,
             custom_start: today - chrono::Duration::days(6),
             custom_end: today,
-            topics: Vec::new(), sel_col: 1, sel_topic: [0, 0, 0], board_scroll: [0, 0, 0],
+            topics: Vec::new(), books: Vec::new(), book_scroll: 0, sel_col: 1, sel_topic: [0, 0, 0], board_scroll: [0, 0, 0],
             detail_topic: None, subtopics: Vec::new(), tasks_by_sub: Vec::new(),
             detail_focus: DetailFocus::Tasks,
             sel_sub: 0, sub_scroll: 0, sel_task: 0, task_scroll: 0,
@@ -132,7 +139,7 @@ impl App {
             tracker: UsageTracker::new(base), session_id, last_flush: Instant::now(),
             status: "Ready · Tab cycles views · ? shows all keys".into(),
             modal: db.recovered_message.as_ref().map(|m| Modal::Info { title: "Recovered database".into(), body: m.clone() }),
-            should_quit: false, last_click: None,
+            should_quit: false, screen_blurred: false, last_click: None,
         };
         app.refresh_all(db);
         Ok(app)
@@ -141,8 +148,19 @@ impl App {
     // ---------- targeted refreshes (no wasted dashboard query on board nav) ----------
     pub fn refresh_all(&mut self, db: &Database) {
         self.refresh_topics(db);
+        self.refresh_books(db);
         self.refresh_dashboard(db);
         self.refresh_detail(db);
+    }
+    pub fn refresh_books(&mut self, db: &Database) {
+        match Repo::new(&db.con).list_books() {
+            Ok(b) => {
+                self.books = b;
+                let max = self.books.len().saturating_sub(1);
+                if self.book_scroll > max { self.book_scroll = max; }
+            }
+            Err(e) => self.status = format!("DB error loading books: {e}"),
+        }
     }
     pub fn refresh_topics(&mut self, db: &Database) {
         match Repo::new(&db.con).list_topics(None) {
@@ -199,11 +217,13 @@ impl App {
         self.last_flush = Instant::now();
     }
 
-    pub fn tick(&mut self, db: &Database) {
-        self.tracker.tick(Local::now().naive_local());
+    /// Advance clock and periodic flush. Returns true if the screen needs a redraw.
+    pub fn tick(&mut self, db: &Database) -> bool {
+        let changed = self.tracker.tick(Local::now().naive_local());
         if self.last_flush.elapsed() >= Duration::from_secs(15) {
             self.flush_clock(db);
         }
+        changed
     }
 
     fn selected_topic_id(&self) -> Option<String> {
@@ -216,7 +236,7 @@ impl App {
     }
 
     pub fn open_detail(&mut self, db: &Database, topic_id: String) {
-        // Prefer the already-loaded topic card; only hit DuckDB if it isn't cached.
+        // Prefer the already-loaded topic card; only hit the DB if it isn't cached.
         self.detail_topic = self.topics.iter().find(|t| t.id == topic_id).cloned()
             .or_else(|| Repo::new(&db.con).get_topic(&topic_id).ok().flatten());
         self.sel_sub = 0; self.sub_scroll = 0; self.sel_task = 0; self.task_scroll = 0;
@@ -264,11 +284,16 @@ impl App {
     // ---------- keyboard ----------
     pub fn handle_key(&mut self, db: &Database, key: KeyEvent) {
         if key.kind != KeyEventKind::Press { return; }
+        if self.screen_blurred {
+            if key.code == KeyCode::Char('g') { self.screen_blurred = false; }
+            return;
+        }
         if let Some(modal) = self.modal.clone() {
             self.handle_modal_key(db, key, modal);
             return;
         }
         match key.code {
+            KeyCode::Char('g') => { self.screen_blurred = true; }
             KeyCode::Char('q') | KeyCode::Esc => {
                 if key.code == KeyCode::Esc && self.page == Page::Detail { self.set_page(db, Page::Board); }
                 else if key.code == KeyCode::Char('q') { self.should_quit = true; }
@@ -303,15 +328,22 @@ impl App {
 
     fn handle_dashboard_key(&mut self, db: &Database, key: KeyEvent) {
         match key.code {
+            KeyCode::Char('a') => self.modal = Some(Modal::AddBook { title: String::new() }),
             KeyCode::Char('r') => { self.refresh_dashboard(db); self.status = "Dashboard refreshed.".into(); }
-            KeyCode::Right | KeyCode::Char('l') => {
+            KeyCode::Char('l') => {
                 let i = RangeKind::ALL.iter().position(|r| *r == self.range).unwrap_or(0);
                 let next = RangeKind::ALL[(i + 1) % 5];
                 if next == RangeKind::Custom { self.open_custom_range(); } else { self.set_range(db, next); }
             }
-            KeyCode::Left | KeyCode::Char('h') => {
+            KeyCode::Char('h') => {
                 let i = RangeKind::ALL.iter().position(|r| *r == self.range).unwrap_or(0);
                 self.set_range(db, RangeKind::ALL[(i + 4) % 5]);
+            }
+            KeyCode::Right => {
+                self.dash_focus_cat = (self.dash_focus_cat + 1) % CATEGORIES.len();
+            }
+            KeyCode::Left => {
+                self.dash_focus_cat = (self.dash_focus_cat + CATEGORIES.len() - 1) % CATEGORIES.len();
             }
             KeyCode::Enter => self.set_page(db, Page::Board),
             KeyCode::Char('[') => self.cycle_dash_focus(false),
@@ -540,6 +572,19 @@ impl App {
                 KeyCode::Char('n') => { self.modal = None; self.status = "Delete cancelled.".into(); }
                 _ => self.modal = Some(Modal::ConfirmDelete { kind, id, label, detail }),
             },
+            Modal::AddBook { mut title } => match key.code {
+                KeyCode::Backspace => { title.pop(); self.modal = Some(Modal::AddBook { title }); }
+                KeyCode::Char(c) => { push_capped(&mut title, c, MAX_FIELD); self.modal = Some(Modal::AddBook { title }); }
+                KeyCode::Enter => match Repo::new(&db.con).create_book(&title) {
+                    Ok(_) => {
+                        self.modal = None;
+                        self.refresh_books(db);
+                        self.status = "Book added.".into();
+                    }
+                    Err(e) => { self.status = e.to_string(); self.modal = Some(Modal::AddBook { title }); }
+                },
+                _ => self.modal = Some(Modal::AddBook { title }),
+            },
             Modal::CustomRange { mut start, mut end, mut field } => match key.code {
                 KeyCode::Tab => { field = (field + 1) % 2; self.modal = Some(Modal::CustomRange { start, end, field }); }
                 KeyCode::Backspace => { if field == 0 { start.pop(); } else { end.pop(); } self.modal = Some(Modal::CustomRange { start, end, field }); }
@@ -673,8 +718,26 @@ impl App {
 
     // ---------- mouse ----------
     pub fn handle_mouse(&mut self, db: &Database, me: MouseEvent, hits: &Hitboxes) {
+        if self.screen_blurred {
+            if me.kind == MouseEventKind::Down(MouseButton::Left)
+                && in_rect(hits.blur_btn, me.column, me.row)
+            {
+                self.screen_blurred = false;
+            }
+            return;
+        }
         if matches!(me.kind, MouseEventKind::ScrollUp | MouseEventKind::ScrollDown) {
             if self.modal.is_none() {
+                if in_rect(hits.book_list, me.column, me.row) {
+                    let visible = hits.book_list.height as usize;
+                    let max = self.books.len().saturating_sub(visible);
+                    if me.kind == MouseEventKind::ScrollUp {
+                        self.book_scroll = self.book_scroll.saturating_sub(1);
+                    } else {
+                        self.book_scroll = (self.book_scroll + 1).min(max);
+                    }
+                    return;
+                }
                 if let Some((cat, pane)) = hits.dash_panes.iter()
                     .find(|(r, _, _)| in_rect(*r, me.column, me.row))
                     .map(|(_, c, p)| (*c, *p))
@@ -700,6 +763,8 @@ impl App {
         }
         if in_rect(hits.pause_btn, col, row) { self.tracker.toggle_pause(); self.status = if self.tracker.paused { "Clock paused.".into() } else { "Clock resumed.".into() }; return; }
         if in_rect(hits.backup_btn, col, row) { self.do_backup(db); return; }
+        if in_rect(hits.book_add_btn, col, row) { self.modal = Some(Modal::AddBook { title: String::new() }); return; }
+        if in_rect(hits.blur_btn, col, row) { self.screen_blurred = true; return; }
         for (r, rk) in &hits.range_tabs { if in_rect(*r, col, row) {
             if *rk == RangeKind::Custom { self.open_custom_range(); } else { self.set_range(db, *rk); }
             return;

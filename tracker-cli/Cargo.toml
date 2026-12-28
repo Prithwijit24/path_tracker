@@ -7,13 +7,13 @@ edition = "2024"
 anyhow = "1"
 chrono = { version = "0.4", features = ["clock"] }
 crossterm = "0.28"
-duckdb = { version = "1.2", features = ["bundled"] }
 ratatui = "0.29"
+rusqlite = { version = "0.44", features = ["bundled"] }
 uuid = { version = "1", features = ["v4"] }
 
-# Bundled DuckDB compiled at opt-level 0 makes every query (and key press)
-# take hundreds of milliseconds. Optimize just the embedded engine in dev
-# builds so `cargo run` / `cargo test` stay instant; app code stays debuggable.
-[profile.dev.package.libduckdb-sys]
-opt-level = 2
-debug = false
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

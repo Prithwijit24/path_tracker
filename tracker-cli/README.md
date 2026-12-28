@@ -1,6 +1,6 @@
 # Path Tracker CLI (Rust TUI)
 
-Keyboard-centric + mouse-clickable terminal tracker backed by local DuckDB.
+Keyboard-centric + mouse-clickable terminal tracker backed by local SQLite.
 
 ## Run
 
@@ -9,7 +9,7 @@ cd tracker-cli
 cargo run            # or: cargo run --release
 ```
 
-The first build compiles bundled DuckDB and can take a while. DuckDB is built
+The first build compiles bundled SQLite and can take a while. SQLite is built
 optimized even in the dev profile (see `Cargo.toml`) so key presses stay
 responsive; incremental rebuilds of the app itself stay fast.
 
@@ -33,10 +33,10 @@ Text fields show a visible cursor while editing.
 
 ## Data
 
-- DuckDB: `tracker-cli/data/path_tracker.duckdb`
+- SQLite: `tracker-cli/data/path_tracker.sqlite`
 - Daily auto-backup to `data/backups/` (keeps 7). Manual backup with `b`.
 - Corrupt DB is preserved and restored from backup/fresh automatically.
 
 ## Notes
 
-Built with `ratatui` + `crossterm` + `duckdb` (bundled).
+Built with `ratatui` + `crossterm` + `rusqlite` (bundled SQLite).

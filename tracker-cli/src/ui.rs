@@ -33,19 +33,61 @@ pub fn draw(f: &mut Frame, app: &mut App, hits: &mut Hitboxes) {
     }
     draw_status(f, app, main[2]);
 
-    if let Some(modal) = app.modal.clone() {
-        draw_modal(f, hits, f.area(), &modal);
+    if let Some(modal) = &app.modal {
+        draw_modal(f, hits, f.area(), modal);
     }
+    if app.screen_blurred {
+        draw_blur_overlay(f);
+    }
+}
+
+fn draw_blur_overlay(f: &mut Frame) {
+    let area = f.area();
+    {
+        let buf = f.buffer_mut();
+        for y in area.top()..area.bottom() {
+            for x in area.left()..area.right() {
+                let cell = &mut buf[(x, y)];
+                if cell.symbol() != " " {
+                    cell.set_symbol("░").set_fg(theme::muted()).set_bg(theme::bg());
+                }
+            }
+        }
+    }
+    let w = area.width.min(30);
+    let h = area.height.min(4);
+    let rect = Rect {
+        x: area.x + (area.width - w) / 2,
+        y: area.y + (area.height - h) / 2,
+        width: w,
+        height: h,
+    };
+    f.render_widget(Clear, rect);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(theme::border()))
+        .style(theme::panel());
+    f.render_widget(
+        Paragraph::new(vec![
+            Line::from(Span::styled("Screen blurred", Style::default().fg(theme::text()).add_modifier(Modifier::BOLD))),
+            Line::from(Span::styled("Press g to show", Style::default().fg(theme::muted()))),
+        ])
+        .alignment(Alignment::Center)
+        .block(block),
+        rect,
+    );
 }
 
 fn draw_sidebar(f: &mut Frame, app: &App, hits: &mut Hitboxes, area: Rect) {
     let clock_h = if area.height >= 28 { 14 } else { 11 };
+    let books_h = if area.height >= 34 { 8 } else if area.height >= 28 { 6 } else { 4 };
     let rows = Layout::default().direction(Direction::Vertical)
         .constraints([
             Constraint::Length(1),       // title
             Constraint::Length(clock_h), // clock
             Constraint::Length(3),       // pause + backup side by side
             Constraint::Min(5),          // keyboard shortcuts (always visible)
+            Constraint::Length(books_h), // books
         ]).split(area);
 
     f.render_widget(Paragraph::new(Line::from(vec![
@@ -72,6 +114,38 @@ fn draw_sidebar(f: &mut Frame, app: &App, hits: &mut Hitboxes, area: Rect) {
         .alignment(Alignment::Center), actions[1]);
 
     draw_shortcuts(f, app, rows[3]);
+    draw_books(f, app, hits, rows[4]);
+}
+
+fn draw_books(f: &mut Frame, app: &App, hits: &mut Hitboxes, area: Rect) {
+    let block = Block::default().borders(Borders::ALL)
+        .border_style(Style::default().fg(theme::border_soft()))
+        .style(theme::surface())
+        .title(Span::styled(" Books ", Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)));
+    f.render_widget(block.clone(), area);
+    let inner = block.inner(area);
+    if inner.height == 0 || inner.width == 0 { return; }
+
+    let btn = Rect { x: inner.x, y: inner.y, width: inner.width, height: 1 };
+    hits.book_add_btn = btn;
+    let label = if app.page == Page::Dashboard { " + Add book (a)" } else { " + Add book" };
+    f.render_widget(Paragraph::new(label)
+        .style(Style::default().bg(theme::naviblue()).fg(ratatui::style::Color::White).add_modifier(Modifier::BOLD))
+        .alignment(Alignment::Center), btn);
+
+    if inner.height < 2 { return; }
+    let list = Rect { x: inner.x, y: inner.y + 1, width: inner.width, height: inner.height - 1 };
+    hits.book_list = list;
+    let visible = list.height as usize;
+    let start = app.book_scroll.min(app.books.len().saturating_sub(visible));
+    let lines: Vec<Line<'static>> = if app.books.is_empty() {
+        vec![Line::from(Span::styled(" no books yet", Style::default().fg(theme::muted())))]
+    } else {
+        app.books.iter().skip(start).take(visible)
+            .map(|b| Line::from(Span::styled(format!(" • {b}"), Style::default().fg(theme::text()))))
+            .collect()
+    };
+    f.render_widget(Paragraph::new(lines).style(theme::surface()), list);
 }
 
 fn shortcut(k: &'static str, d: &'static str) -> Line<'static> {
@@ -117,7 +191,8 @@ fn shortcut_lines(app: &App) -> Vec<Line<'static>> {
             shortcut("Tab", "switch view"),
             shortcut("1-5", "time range"),
             shortcut("h/l", "range · r refresh"),
-            shortcut("↑/↓", "scroll · [ ] pane"),
+            shortcut("↑/↓", "scroll · ←/→ box"),
+            shortcut("g", "blur screen"),
             shortcut("PgUp/Dn", "page · Home/End"),
             shortcut("Enter", "open Board"),
             global_shortcuts_line(),
@@ -127,6 +202,7 @@ fn shortcut_lines(app: &App) -> Vec<Line<'static>> {
         Page::Board => vec![
             shortcut("←/→", "column (h/l)"),
             shortcut("↑/↓", "topic (j/k)"),
+            shortcut("g", "blur screen"),
             shortcut("Enter", "open topic"),
             shortcut("a/e/d", "add/edit/del"),
             shortcut("Tab", "view · ? help"),
@@ -135,6 +211,10 @@ fn shortcut_lines(app: &App) -> Vec<Line<'static>> {
         ],
         Page::Detail => vec![
             shortcut("↑/↓", "move in pane"),
+            Line::from(vec![
+                Span::styled(" Esc", Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)),
+                Span::styled(" back · g blur", Style::default().fg(theme::text())),
+            ]),
             shortcut("←/→", "switch pane"),
             shortcut("Enter", "subtopic → tasks"),
             shortcut("a/s", "task / subtopic"),
@@ -238,7 +318,6 @@ fn draw_category_kpi_row(
     rect: Rect,
     cat: &str,
     stat: &crate::repo::CategoryStat,
-    focus_value: &str,
 ) {
     if rect.height == 0 || rect.width < 12 { return; }
     let color = theme::cat_color(cat);
@@ -255,18 +334,19 @@ fn draw_category_kpi_row(
     f.render_widget(Paragraph::new(Span::styled(label.to_string(), Style::default().fg(color).add_modifier(Modifier::BOLD)))
         .alignment(Alignment::Center), label_rect);
 
-    let cards_rect = Rect { x: rect.x + label_w, y: rect.y, width: rect.width - label_w, height: rect.height };
+    let full_cards_w = rect.width - label_w;
+    let right_w = full_cards_w / 5;
+    let cards_rect = Rect { x: rect.x + label_w, y: rect.y, width: full_cards_w - right_w, height: rect.height };
     let cols = Layout::default().direction(Direction::Horizontal)
-        .constraints([Constraint::Ratio(1, 5); 5]).split(cards_rect);
+        .constraints([Constraint::Ratio(1, 4); 4]).split(cards_rect);
 
     // Compact mode for very short rows: single-line "Label: value" cells.
     if rect.height < 3 {
-        let items: [(&str, String, ratatui::style::Color); 5] = [
+        let items: [(&str, String, ratatui::style::Color); 4] = [
             ("Topics", stat.open_topics.to_string(), color),
             ("Subs", stat.open_subtopics.to_string(), color),
             ("Tasks", stat.open_tasks.to_string(), color),
             ("Overdue", stat.overdue_open.to_string(), if stat.overdue_open > 0 { theme::bad() } else { theme::muted() }),
-            ("Focus", focus_value.to_string(), theme::accent()),
         ];
         for (i, (name, val, vcolor)) in items.iter().enumerate() {
             let text = clip_text(&format!("{name} {val}"), cols[i].width as usize);
@@ -297,9 +377,76 @@ fn draw_category_kpi_row(
         };
         draw_kpi_card(f, cols[i], &title, &value, *value_color, *value_color);
     }
-    let focus_idx = 4usize;
-    let (focus_title, _) = pick_kpi_title(&["Focus Hours", "Focus hrs", "Focus"], cols[focus_idx].width);
-    draw_kpi_card(f, cols[focus_idx], &focus_title, focus_value, theme::accent(), theme::accent());
+}
+
+fn draw_kpi_summary(
+    f: &mut Frame,
+    app: &App,
+    hits: &mut Hitboxes,
+    rect: Rect,
+    focus_value: &str,
+) {
+    if rect.width < 4 || rect.height == 0 { return; }
+    let streak = app.dashboard.streak_days;
+    let streak_text = if streak == 1 { "1 day".to_string() } else { format!("{streak} days") };
+
+    if rect.height < 5 {
+        // Compact single-line KPI rows: stack the three items across the rows.
+        let lines = [
+            (format!("Focus {focus_value}"), theme::accent()),
+            (format!("Streak {streak}d"), theme::good()),
+            ("Blur (g)".to_string(), theme::accent()),
+        ];
+        for (i, (text, color)) in lines.iter().enumerate() {
+            if i as u16 >= rect.height { break; }
+            let row = Rect { x: rect.x, y: rect.y + i as u16, width: rect.width, height: 1 };
+            let label = clip_text(text, rect.width as usize);
+            let style = if i == 2 {
+                theme::active_pill()
+            } else {
+                Style::default().fg(*color)
+            };
+            f.render_widget(Paragraph::new(label).style(style).alignment(Alignment::Center), row);
+            if i == 2 { hits.blur_btn = row; }
+        }
+        return;
+    }
+
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(theme::border_soft()))
+        .style(theme::surface());
+    f.render_widget(block.clone(), rect);
+    let inner = block.inner(rect);
+    if inner.height < 3 || inner.width < 4 { return; }
+    let parts = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Ratio(1, 3); 3])
+        .split(inner);
+    let (focus_title, _) = pick_kpi_title(&["Focus Hours", "Focus hrs", "Focus"], inner.width);
+    f.render_widget(
+        Paragraph::new(vec![
+            Line::from(Span::styled(focus_title, Style::default().fg(theme::muted()).add_modifier(Modifier::BOLD))),
+            Line::from(Span::styled(focus_value.to_string(), Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD))),
+        ]).alignment(Alignment::Center),
+        parts[0],
+    );
+    f.render_widget(
+        Paragraph::new(vec![
+            Line::from(Span::styled("Streak", Style::default().fg(theme::muted()).add_modifier(Modifier::BOLD))),
+            Line::from(Span::styled(streak_text, Style::default().fg(theme::good()).add_modifier(Modifier::BOLD))),
+        ]).alignment(Alignment::Center),
+        parts[1],
+    );
+    let btn_y = parts[2].y + parts[2].height.saturating_sub(1) / 2;
+    let btn = Rect { x: inner.x, y: btn_y, width: inner.width, height: 1 };
+    f.render_widget(
+        Paragraph::new(clip_text(" Blur (g) ", inner.width as usize))
+            .style(theme::active_pill())
+            .alignment(Alignment::Center),
+        btn,
+    );
+    hits.blur_btn = btn;
 }
 
 fn draw_dashboard(f: &mut Frame, app: &mut App, hits: &mut Hitboxes, area: Rect) {
@@ -319,7 +466,7 @@ fn draw_dashboard(f: &mut Frame, app: &mut App, hits: &mut Hitboxes, area: Rect)
         let active = app.range == *rk;
         let label = rk.label();
         let text = if rect.width as usize >= label.len() + 4 { format!("  {label}  ") } else { label.to_string() };
-        let style = if active { theme::active_pill() } else { theme::inactive_pill() };
+        let style = if active { theme::range_active_pill() } else { theme::inactive_pill() };
         f.render_widget(Paragraph::new(text).style(style).alignment(Alignment::Center), rect);
     }
     let (s_date, e_date) = app.current_range();
@@ -350,12 +497,25 @@ fn draw_dashboard(f: &mut Frame, app: &mut App, hits: &mut Hitboxes, area: Rect)
         let stat = app.dashboard.category_stats.iter()
             .find(|s| s.category == *cat).cloned().unwrap_or_default();
         let row = kpi_rows[cat_idx];
-        let label_w = if row.width >= 64 { 12u16 } else { 6u16 };
-        let card_w = row.width.saturating_sub(label_w) / 5;
+        draw_category_kpi_row(f, row, cat, &stat);
+    }
+
+    // Merge the rightmost KPI column of the three category rows into one box.
+    if let (Some(first), Some(last)) = (kpi_rows.first(), kpi_rows.last()) {
+        let rows_bottom = last.y + last.height;
+        let summary_h = rows_bottom.saturating_sub(first.y);
+        let label_w = if area.width >= 64 { 12u16 } else { 6u16 };
+        let right_w = area.width.saturating_sub(label_w) / 5;
         let focus_value = format_focus_hours_value_days(
-            focus_total, range, range_days, card_w.saturating_sub(2),
+            focus_total, range, range_days, right_w.saturating_sub(2),
         );
-        draw_category_kpi_row(f, row, cat, &stat, &focus_value);
+        let summary = Rect {
+            x: area.x + area.width.saturating_sub(right_w),
+            y: first.y,
+            width: right_w,
+            height: summary_h,
+        };
+        draw_kpi_summary(f, app, hits, summary, &focus_value);
     }
 
     draw_charts(f, app, hits, gap1[2]);
@@ -364,6 +524,9 @@ fn draw_dashboard(f: &mut Frame, app: &mut App, hits: &mut Hitboxes, area: Rect)
 /// Render bars that fill the panel width, with value labels above each bar
 /// and x labels along the bottom. Drawn directly into the buffer so no space
 /// is wasted on centered/undersized default widgets.
+/// Render a dot plot: one dot per bucket at its value height, with the
+/// numeric value above the dot and the bucket label along the bottom.
+/// Used for non-daily Completions and Focus hours panels.
 fn vertical_bars(f: &mut Frame, area: Rect, title: &str, data: &[(String, u64)], color: ratatui::style::Color) {
     let block = chart_block(title, color);
     f.render_widget(block.clone(), area);
@@ -371,34 +534,29 @@ fn vertical_bars(f: &mut Frame, area: Rect, title: &str, data: &[(String, u64)],
     if inner.height < 3 || inner.width < 3 || data.is_empty() { return; }
     let n = data.len();
     let slot = (inner.width as usize / n).max(1);
-    let bar_w = slot.saturating_sub(1).clamp(1, 12) as u16;
-    let plot_h = (inner.height - 2) as u64; // rows for bars + one value label row above the tallest
+    let plot_h = (inner.height - 2) as u64; // rows for dots + one value label row above the tallest
     let max_v = data.iter().map(|(_, v)| *v).max().unwrap_or(1).max(1);
     let baseline = inner.y + inner.height - 2;
     let label_y = inner.y + inner.height - 1;
+    let right = inner.x + inner.width;
     let buf = f.buffer_mut();
     for (i, (lbl, val)) in data.iter().enumerate() {
         let x0 = inner.x + (i * slot) as u16;
-        if x0 >= inner.x + inner.width { break; }
-        let w = bar_w.min(inner.x + inner.width - x0);
+        if x0 >= right { break; }
+        let cx = (x0 + (slot as u16).saturating_sub(1) / 2).min(right - 1);
         let bh = if *val == 0 { 0 } else { ((*val * plot_h) / max_v).max(1) as u16 };
-        for dy in 0..bh {
-            let y = baseline - dy;
-            for dx in 0..w {
-                buf[(x0 + dx, y)].set_symbol("█").set_fg(color);
-            }
-        }
-        // numeric data label directly above the bar (only for non-zero values)
-        if *val > 0 {
-            let vy = baseline - bh;
-            if vy >= inner.y {
-                let val_s = val.to_string();
-                let vx = x0 + w.saturating_sub(val_s.len() as u16) / 2;
-                for (k, ch) in val_s.chars().enumerate() {
-                    let xx = vx + k as u16;
-                    if xx < inner.x + inner.width {
-                        buf[(xx, vy)].set_symbol(&ch.to_string()).set_fg(color).set_bg(theme::panel());
-                    }
+        let dot_y = if bh == 0 { baseline } else { baseline.saturating_sub(bh.saturating_sub(1)) };
+        let (dot, dot_color) = if *val == 0 { ("·", theme::muted()) } else { ("●", color) };
+        buf[(cx, dot_y)].set_symbol(dot).set_fg(dot_color).set_bg(theme::panel());
+        // numeric value directly above the dot, including zero
+        let val_s = val.to_string();
+        let vy = dot_y.saturating_sub(1);
+        if vy >= inner.y {
+            let vx = cx.saturating_sub(val_s.len() as u16 / 2);
+            for (k, ch) in val_s.chars().enumerate() {
+                let xx = vx + k as u16;
+                if xx >= inner.x && xx < right {
+                    buf[(xx, vy)].set_symbol(&ch.to_string()).set_fg(dot_color).set_bg(theme::panel());
                 }
             }
         }
@@ -407,7 +565,7 @@ fn vertical_bars(f: &mut Frame, area: Rect, title: &str, data: &[(String, u64)],
         let lx = x0 + ((slot as u16).saturating_sub(l.len() as u16)) / 2;
         for (k, ch) in l.chars().enumerate() {
             let xx = lx + k as u16;
-            if xx < inner.x + inner.width {
+            if xx < right {
                 buf[(xx, label_y)].set_symbol(&ch.to_string()).set_fg(theme::muted());
             }
         }
@@ -544,16 +702,41 @@ fn draw_daily_completions(f: &mut Frame, area: Rect, tasks: &[Task]) {
     // - inner height == 7: "By topics" in the panel title, 3 topic bars,
     //   divider with "By tasks" label, 3 task bars.
     // - smaller: preserve the compact split with as many rows as fit.
-    let (upper_y, upper_h, divider_y, lower_y, lower_h) = if inner.height >= 8 {
-        let by_topics_y = inner.y;
-        f.render_widget(
-            Paragraph::new(Span::styled(
-                "By topics",
-                Style::default().fg(theme::muted()).add_modifier(Modifier::BOLD),
-            )).alignment(Alignment::Center),
-            Rect { x: inner.x, y: by_topics_y, width: inner.width, height: 1 },
-        );
-        (inner.y + 1, 3u16, inner.y + 4, inner.y + 5, 3u16)
+    let (upper_y, upper_h, divider_y, lower_y, lower_h) = if inner.height >= 9 {
+        // Split the panel into two equal halves, with the divider at the
+        // exact midpoint. Each half holds its heading and three bars,
+        // centred vertically inside its half.
+        let remaining = inner.height - 1;
+        let top_h = remaining / 2;
+        let bottom_h = remaining - top_h;
+        let divider_y = inner.y + top_h;
+        let draw_heading = |f: &mut Frame, y: u16, text: &str| {
+            f.render_widget(
+                Paragraph::new(Span::styled(
+                    text,
+                    Style::default().fg(theme::muted()).add_modifier(Modifier::BOLD),
+                )).alignment(Alignment::Center),
+                Rect { x: inner.x, y, width: inner.width, height: 1 },
+            );
+        };
+        let top_group_h = if top_h >= 4 { 4 } else { top_h.min(3) };
+        let top_group_y = inner.y + (top_h - top_group_h) / 2;
+        let (top_bars_y, top_bars_h) = if top_h >= 4 {
+            draw_heading(f, top_group_y, "By topics");
+            (top_group_y + 1, 3u16.min(top_h - 1))
+        } else {
+            (top_group_y, top_group_h)
+        };
+        let lower_region_y = divider_y + 1;
+        let bottom_group_h = if bottom_h >= 4 { 4 } else { bottom_h.min(3) };
+        let bottom_group_y = lower_region_y + (bottom_h - bottom_group_h) / 2;
+        let (bottom_bars_y, bottom_bars_h) = if bottom_h >= 4 {
+            draw_heading(f, bottom_group_y, "By tasks");
+            (bottom_group_y + 1, 3u16.min(bottom_h - 1))
+        } else {
+            (bottom_group_y, bottom_group_h)
+        };
+        (top_bars_y, top_bars_h, divider_y, bottom_bars_y, bottom_bars_h)
     } else if inner.height == 7 {
         (inner.y, 3u16, inner.y + 3, inner.y + 4, 3u16)
     } else {
@@ -566,7 +749,13 @@ fn draw_daily_completions(f: &mut Frame, area: Rect, tasks: &[Task]) {
         (inner.y, upper_h, divider_y, lower_y, lower_h)
     };
     if inner.height >= 4 {
-        let label = if inner.height >= 7 || inner.width >= 14 { "By tasks" } else { "" };
+        let label = if inner.height >= 9 {
+            ""
+        } else if inner.height >= 7 || inner.width >= 14 {
+            "By tasks"
+        } else {
+            ""
+        };
         draw_divider_heading(f.buffer_mut(), inner.x, divider_y, inner.width, label);
     }
 
@@ -1111,7 +1300,7 @@ fn draw_charts(f: &mut Frame, app: &mut App, hits: &mut Hitboxes, area: Rect) {
     // The completions panel needs 10 rows for its two sub-headings plus three
     // bars in each half; keep enough rows below for the category Today/Overdue
     // panes when the terminal is tall enough.
-    let mut top_h = if area.height >= 18 {
+    let base_top = if area.height >= 18 {
         10
     } else if area.height >= 15 {
         9
@@ -1122,26 +1311,32 @@ fn draw_charts(f: &mut Frame, app: &mut App, hits: &mut Hitboxes, area: Rect) {
     } else {
         area.height
     };
-    // Preserve at least a minimal bottom pane (header + a couple content lines).
-    let min_bottom = if area.height >= 10 { 5 } else if area.height >= 8 { 4 } else { 2 };
+    // The row after the KPI tiles is 1.5x taller, while the category panes
+    // keep enough rows for the Today tree and the Overdue list.
+    let mut top_h = (base_top as f64 * 1.5).round() as u16;
+    let min_bottom = if area.height >= 24 {
+        10
+    } else if area.height >= 10 {
+        6
+    } else if area.height >= 8 {
+        4
+    } else {
+        2
+    };
+    let max_top = area.height.saturating_sub(1).saturating_sub(min_bottom);
     if area.height > min_bottom {
-        top_h = top_h.min(area.height - min_bottom);
+        top_h = top_h.min(max_top);
     }
     let rows = Layout::default().direction(Direction::Vertical)
         .constraints([Constraint::Length(top_h), Constraint::Length(1), Constraint::Min(1)]).split(area);
 
-    let top_constraints = if rows[0].width >= 70 {
-        [Constraint::Ratio(7, 16), Constraint::Ratio(4, 16), Constraint::Ratio(5, 16)]
-    } else {
-        [Constraint::Ratio(1, 3); 3]
-    };
     let top = Layout::default().direction(Direction::Horizontal)
-        .constraints(top_constraints).split(rows[0]);
+        .constraints([Constraint::Ratio(1, 3); 3]).split(rows[0]);
     if app.range == RangeKind::Daily {
         draw_daily_completions(f, top[0], &app.dashboard.today_tasks);
         draw_focus_donut(f, top[1], app.dashboard.total_seconds);
     } else {
-        let max_bars = top[0].height.saturating_sub(2).min(8).max(1) as usize;
+        let max_bars = top[0].height.saturating_sub(2).min(12).max(1) as usize;
         let comp: Vec<(String, u64)> = bucket_completions(&app.dashboard.series, max_bars).into_iter()
             .map(|(l, v)| (short_label(&l), v.max(0) as u64)).collect();
         vertical_bars(f, top[0], " Completions ", &comp, theme::good());
@@ -1160,18 +1355,7 @@ fn draw_charts(f: &mut Frame, app: &mut App, hits: &mut Hitboxes, area: Rect) {
     for (i, cat) in CATEGORIES.iter().enumerate() {
         draw_category_box(f, app, hits, bottom[i], i, cat, focus_cat, focus_pane);
     }
-    // Subtle breathing separator between adjacent boxes: soften the right
-    // border of each box (except the last) into a quiet panel_alt gap so the
-    // row reads as three distinct cards instead of one cramped strip.
-    if bottom.len() >= 2 {
-        let buf = f.buffer_mut();
-        for i in 0..bottom.len() - 1 {
-            let rx = bottom[i].x + bottom[i].width - 1;
-            for y in bottom[i].y..bottom[i].y + bottom[i].height {
-                buf[(rx, y)].set_symbol(" ").set_fg(theme::panel()).set_bg(theme::panel_alt());
-            }
-        }
-    }
+
 }
 
 fn short_label(label: &str) -> String {
@@ -1399,8 +1583,9 @@ fn modal_parts(modal: &Modal) -> (String, Vec<Line<'static>>, &'static str, &'st
         Modal::Help => ("Help".into(), vec![
             Line::from("Views: Tab / Shift+Tab cycle · F1 Dashboard · F2 Board · Esc back from Detail"),
             Line::from("Mouse: click tabs, range buttons, cards, [ ], [edit], [del]"),
-            Line::from("Dashboard: h/l/1-5 range, ↑/↓ scroll, [ ] pane, Enter → Board"),
+            Line::from("Dashboard: h/l/1-5 range, ←/→ box, [ ] pane, ↑/↓ scroll, g blur, Enter → Board"),
             Line::from("Board: ←/→ (h/l) column, ↑/↓ (j/k) topic, Enter open, a add, e edit, d delete"),
+            Line::from("Books: a add book (Dashboard), wheel to scroll the Books list"),
             Line::from("Detail: ←/→ switch pane · ↑/↓ move item · Enter subtopic → tasks"),
             Line::from("Detail: a add task (or subtopic if none) · s subtopic · Space done · e/d edit/delete"),
             Line::from("Global: p pause clock, b backup, ? help, Esc back/cancel, q quit"),
@@ -1411,6 +1596,9 @@ fn modal_parts(modal: &Modal) -> (String, Vec<Line<'static>>, &'static str, &'st
             vec![Line::from(format!("Delete '{label}'?")), Line::from(detail.clone())],
             "Yes (y)", "No (n)",
         ),
+        Modal::AddBook { title } => ("Add book".into(), vec![
+            Line::from(field_line("Title", title, true)),
+        ], "Save", "Cancel"),
         Modal::CustomRange { start, end, field } => ("Custom range".into(), vec![
             Line::from(field_line("Start YYYY-MM-DD", start, *field == 0)),
             Line::from(field_line("End   YYYY-MM-DD", end, *field == 1)),
@@ -1458,6 +1646,7 @@ fn field_line(label: &'static str, value: &str, active: bool) -> Line<'static> {
 
 fn active_modal_field(modal: &Modal) -> Option<usize> {
     match modal {
+        Modal::AddBook { .. } => Some(0),
         Modal::CustomRange { field, .. }
         | Modal::AddTopic { field, .. }
         | Modal::EditTopic { field, .. }
@@ -1501,7 +1690,7 @@ fn draw_modal(f: &mut Frame, hits: &mut Hitboxes, area: Rect, modal: &Modal) {
 
     let btn_row = Layout::default().direction(Direction::Horizontal)
         .constraints([Constraint::Ratio(1, 3), Constraint::Ratio(1, 3), Constraint::Ratio(1, 3)]).split(rows[1]);
-    let primary = if matches!(modal, Modal::ConfirmDelete { .. }) { theme::bad() } else { theme::accent() };
+    let primary = if matches!(modal, Modal::ConfirmDelete { .. }) { theme::bad() } else { theme::naviblue() };
     let primary_action = if matches!(modal, Modal::ConfirmDelete { .. } | Modal::Help | Modal::Info { .. }) {
         if matches!(modal, Modal::ConfirmDelete { .. }) { ModalAction::Confirm } else { ModalAction::Close }
     } else { ModalAction::Save };

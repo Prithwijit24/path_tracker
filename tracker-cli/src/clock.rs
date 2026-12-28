@@ -34,15 +34,16 @@ impl UsageTracker {
         }
     }
 
-    pub fn tick(&mut self, now: NaiveDateTime) {
+    /// Advance the timer. Returns true when displayed time changed (needs redraw).
+    pub fn tick(&mut self, now: NaiveDateTime) -> bool {
         if self.paused {
             self.last = now;
-            return;
+            return false;
         }
         let mut delta = (now - self.last).num_seconds();
         if delta <= 0 {
             self.last = now;
-            return;
+            return false;
         }
         let mut cursor = self.last;
         while delta > 0 {
@@ -56,6 +57,7 @@ impl UsageTracker {
             delta -= take;
         }
         self.last = now;
+        true
     }
 
     pub fn pause(&mut self) { self.paused = true; self.last = Local::now().naive_local(); }

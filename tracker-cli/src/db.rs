@@ -1,10 +1,10 @@
 use anyhow::{Context, Result};
 use chrono::Local;
-use duckdb::Connection;
+use rusqlite::Connection;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const SCHEMA_VERSION: i32 = 1;
+pub const SCHEMA_VERSION: i32 = 2;
 const KEEP_BACKUPS: usize = 7;
 
 pub struct Database {
@@ -32,6 +32,8 @@ impl Database {
 
     fn connect(path: &Path, backups_dir: PathBuf) -> Result<Self> {
         let con = Connection::open(path).with_context(|| format!("open db {}", path.display()))?;
+        // Tiny local dataset: enforce foreign keys and cap the page cache at 2 MB.
+        con.execute_batch("PRAGMA foreign_keys=ON; PRAGMA cache_size=-2048;")?;
         migrate(&con)?;
         Ok(Self { path: path.to_path_buf(), backups_dir, con, recovered_message: None })
     }
@@ -40,14 +42,13 @@ impl Database {
         fs::create_dir_all(&self.backups_dir)?;
         let stamp = Local::now().format("%Y%m%d-%H%M%S").to_string();
         let name = format!(
-            "{}-{}.duckdb",
+            "{}-{}.sqlite",
             self.path.file_stem().and_then(|s| s.to_str()).unwrap_or("path_tracker"),
             stamp
         );
         let dest = self.backups_dir.join(name);
-        // Use duckdb CHECKPOINT+copy via file copy while connection is open is risky;
-        // safest simple route: run CHECKPOINT then copy.
-        self.con.execute_batch("CHECKPOINT;").context("checkpoint before backup")?;
+        // Make sure all writes are in the main file, then copy it.
+        self.con.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").ok();
         fs::copy(&self.path, &dest).with_context(|| format!("copy backup to {}", dest.display()))?;
         prune_backups(&self.backups_dir)?;
         Ok(dest)
@@ -71,46 +72,51 @@ fn migrate(con: &Connection) -> Result<()> {
     con.execute_batch(
         r#"
         CREATE TABLE IF NOT EXISTS topics (
-            id VARCHAR PRIMARY KEY,
-            category VARCHAR NOT NULL CHECK (category IN ('theoretical','technical','soft_skills')),
-            title VARCHAR NOT NULL,
-            description VARCHAR NOT NULL DEFAULT '',
-            created_at TIMESTAMP NOT NULL,
-            updated_at TIMESTAMP NOT NULL
+            id TEXT PRIMARY KEY,
+            category TEXT NOT NULL CHECK (category IN ('theoretical','technical','soft_skills')),
+            title TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS subtopics (
-            id VARCHAR PRIMARY KEY,
-            topic_id VARCHAR NOT NULL REFERENCES topics(id),
-            title VARCHAR NOT NULL,
-            description VARCHAR NOT NULL DEFAULT '',
+            id TEXT PRIMARY KEY,
+            topic_id TEXT NOT NULL REFERENCES topics(id),
+            title TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
             sort_order INTEGER NOT NULL DEFAULT 0,
-            created_at TIMESTAMP NOT NULL,
-            updated_at TIMESTAMP NOT NULL
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS tasks (
-            id VARCHAR PRIMARY KEY,
-            subtopic_id VARCHAR NOT NULL REFERENCES subtopics(id),
-            title VARCHAR NOT NULL,
-            notes VARCHAR NOT NULL DEFAULT '',
-            task_date DATE NOT NULL,
-            status VARCHAR NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','completed')),
-            completed_at TIMESTAMP,
-            created_at TIMESTAMP NOT NULL,
-            updated_at TIMESTAMP NOT NULL
+            id TEXT PRIMARY KEY,
+            subtopic_id TEXT NOT NULL REFERENCES subtopics(id),
+            title TEXT NOT NULL,
+            notes TEXT NOT NULL DEFAULT '',
+            task_date TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','completed')),
+            completed_at TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS daily_usage (
-            usage_date DATE PRIMARY KEY,
-            total_seconds BIGINT NOT NULL DEFAULT 0,
-            updated_at TIMESTAMP NOT NULL
+            usage_date TEXT PRIMARY KEY,
+            total_seconds INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS usage_sessions (
-            id VARCHAR PRIMARY KEY,
-            session_date DATE NOT NULL,
-            started_at TIMESTAMP NOT NULL,
-            ended_at TIMESTAMP,
-            seconds BIGINT NOT NULL DEFAULT 0
+            id TEXT PRIMARY KEY,
+            session_date TEXT NOT NULL,
+            started_at TEXT NOT NULL,
+            ended_at TEXT,
+            seconds INTEGER NOT NULL DEFAULT 0
         );
-        CREATE TABLE IF NOT EXISTS schema_meta (key VARCHAR PRIMARY KEY, value VARCHAR NOT NULL);
+        CREATE TABLE IF NOT EXISTS books (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS idx_tasks_date ON tasks(task_date);
         CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
         CREATE INDEX IF NOT EXISTS idx_tasks_subtopic ON tasks(subtopic_id);
@@ -118,17 +124,11 @@ fn migrate(con: &Connection) -> Result<()> {
         "#,
     ).context("migrate schema")?;
 
-    let mut stmt = con.prepare("SELECT value FROM schema_meta WHERE key='schema_version'")?;
-    let existing: Option<String> = stmt.query_row([], |r| r.get(0)).ok();
-    match existing {
-        Some(v) if v.parse::<i32>().unwrap_or(0) >= SCHEMA_VERSION => {}
-        Some(_) => {
-            con.execute("UPDATE schema_meta SET value=? WHERE key='schema_version'", [SCHEMA_VERSION.to_string()])?;
-        }
-        None => {
-            con.execute("INSERT INTO schema_meta VALUES ('schema_version', ?)", [SCHEMA_VERSION.to_string()])?;
-        }
-    }
+    con.execute(
+        "INSERT INTO schema_meta(key, value) VALUES ('schema_version', ?1)
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        [SCHEMA_VERSION.to_string()],
+    )?;
     Ok(())
 }
 
@@ -141,14 +141,15 @@ fn recover(path: &Path, backups_dir: &Path, err: &anyhow::Error) -> Result<(Conn
             stamp
         ));
         let _ = fs::rename(path, &broken);
-        let wal = PathBuf::from(format!("{}.wal", path.display()));
+        let wal = PathBuf::from(format!("{}-wal", path.display()));
         if wal.exists() {
-            let _ = fs::rename(&wal, broken.with_extension("duckdb.wal"));
+            let _ = fs::rename(&wal, broken.with_extension("sqlite-wal"));
         }
     }
     if let Some(backup) = latest_backup(backups_dir) {
         if fs::copy(&backup, path).is_ok() {
             if let Ok(con) = Connection::open(path) {
+                con.execute_batch("PRAGMA foreign_keys=ON;").ok();
                 if migrate(&con).is_ok() {
                     return Ok((con, format!("Data file was unreadable ({}). Restored from backup {}.", err, backup.file_name().unwrap_or_default().to_string_lossy())));
                 }
@@ -158,6 +159,7 @@ fn recover(path: &Path, backups_dir: &Path, err: &anyhow::Error) -> Result<(Conn
         let _ = fs::remove_file(path);
     }
     let con = Connection::open(path).context("open fresh db after corruption")?;
+    con.execute_batch("PRAGMA foreign_keys=ON;")?;
     migrate(&con)?;
     Ok((con, format!("Data file was unreadable ({err}); backup was unavailable or also unreadable. Started fresh; corrupt file preserved.")))
 }
@@ -165,7 +167,7 @@ fn recover(path: &Path, backups_dir: &Path, err: &anyhow::Error) -> Result<(Conn
 fn latest_backup(dir: &Path) -> Option<PathBuf> {
     let mut files: Vec<PathBuf> = fs::read_dir(dir).ok()?
         .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("duckdb"))
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("sqlite"))
         .collect();
     files.sort();
     files.pop()
@@ -174,7 +176,7 @@ fn latest_backup(dir: &Path) -> Option<PathBuf> {
 fn prune_backups(dir: &Path) -> Result<()> {
     let mut files: Vec<PathBuf> = fs::read_dir(dir)?
         .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("duckdb"))
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("sqlite"))
         .collect();
     files.sort();
     if files.len() > KEEP_BACKUPS {
