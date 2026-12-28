@@ -12,6 +12,9 @@ use crate::repo::{range_bounds, DashboardStats, Repo, Subtopic, Task, Topic, CAT
 pub enum DetailFocus { Subtopics, Tasks }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DashPane { Today, Overdue }
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page { Dashboard, Board, Detail }
 impl Page {
     pub const ALL: [Page; 2] = [Page::Dashboard, Page::Board];
@@ -68,6 +71,7 @@ pub struct Hitboxes {
     pub task_toggle: Vec<(Rect, String)>,
     pub task_edit: Vec<(Rect, String)>,
     pub task_del: Vec<(Rect, String)>,
+    pub dash_panes: Vec<(Rect, usize, DashPane)>,
     pub modal_buttons: Vec<(Rect, ModalAction)>,
 }
 
@@ -94,6 +98,10 @@ pub struct App {
     pub task_scroll: usize,
     pub dashboard: DashboardStats,
     pub dashboard_dirty: bool,
+    pub dash_focus_cat: usize,
+    pub dash_focus_pane: DashPane,
+    pub dash_today_scroll: [usize; 3],
+    pub dash_overdue_scroll: [usize; 3],
     pub tracker: UsageTracker,
     pub session_id: String,
     pub last_flush: Instant,
@@ -119,6 +127,8 @@ impl App {
             detail_focus: DetailFocus::Tasks,
             sel_sub: 0, sub_scroll: 0, sel_task: 0, task_scroll: 0,
             dashboard: DashboardStats::default(), dashboard_dirty: true,
+            dash_focus_cat: 0, dash_focus_pane: DashPane::Today,
+            dash_today_scroll: [0; 3], dash_overdue_scroll: [0; 3],
             tracker: UsageTracker::new(base), session_id, last_flush: Instant::now(),
             status: "Ready · Tab cycles views · ? shows all keys".into(),
             modal: db.recovered_message.as_ref().map(|m| Modal::Info { title: "Recovered database".into(), body: m.clone() }),
@@ -304,8 +314,46 @@ impl App {
                 self.set_range(db, RangeKind::ALL[(i + 4) % 5]);
             }
             KeyCode::Enter => self.set_page(db, Page::Board),
+            KeyCode::Char('[') => self.cycle_dash_focus(false),
+            KeyCode::Char(']') => self.cycle_dash_focus(true),
+            KeyCode::Up | KeyCode::Char('k') => self.scroll_dashboard(-1),
+            KeyCode::Down | KeyCode::Char('j') => self.scroll_dashboard(1),
+            KeyCode::PageUp => self.scroll_dashboard(-5),
+            KeyCode::PageDown => self.scroll_dashboard(5),
+            KeyCode::Home => *self.dash_scroll_mut() = 0,
+            KeyCode::End => *self.dash_scroll_mut() = usize::MAX / 2,
             _ => {}
         }
+    }
+
+    fn dash_scroll_mut(&mut self) -> &mut usize {
+        match self.dash_focus_pane {
+            DashPane::Today => &mut self.dash_today_scroll[self.dash_focus_cat],
+            DashPane::Overdue => &mut self.dash_overdue_scroll[self.dash_focus_cat],
+        }
+    }
+
+    fn scroll_dashboard(&mut self, delta: i32) {
+        let slot = self.dash_scroll_mut();
+        if delta < 0 {
+            *slot = slot.saturating_sub(delta.unsigned_abs() as usize);
+        } else {
+            *slot = slot.saturating_add(delta as usize);
+        }
+    }
+
+    fn cycle_dash_focus(&mut self, forward: bool) {
+        let pane_idx = usize::from(self.dash_focus_pane == DashPane::Overdue);
+        let total = CATEGORIES.len() * 2;
+        let cur = self.dash_focus_cat * 2 + pane_idx;
+        let next = if forward { (cur + 1) % total } else { (cur + total - 1) % total };
+        self.dash_focus_cat = next / 2;
+        self.dash_focus_pane = if next % 2 == 0 { DashPane::Today } else { DashPane::Overdue };
+    }
+
+    fn focus_dash_pane(&mut self, cat: usize, pane: DashPane) {
+        self.dash_focus_cat = cat.min(CATEGORIES.len() - 1);
+        self.dash_focus_pane = pane;
     }
 
     fn handle_board_key(&mut self, db: &Database, key: KeyEvent) {
@@ -625,6 +673,18 @@ impl App {
 
     // ---------- mouse ----------
     pub fn handle_mouse(&mut self, db: &Database, me: MouseEvent, hits: &Hitboxes) {
+        if matches!(me.kind, MouseEventKind::ScrollUp | MouseEventKind::ScrollDown) {
+            if self.modal.is_none() {
+                if let Some((cat, pane)) = hits.dash_panes.iter()
+                    .find(|(r, _, _)| in_rect(*r, me.column, me.row))
+                    .map(|(_, c, p)| (*c, *p))
+                {
+                    self.focus_dash_pane(cat, pane);
+                    self.scroll_dashboard(if me.kind == MouseEventKind::ScrollUp { -1 } else { 1 });
+                }
+            }
+            return;
+        }
         if me.kind != MouseEventKind::Down(MouseButton::Left) { return; }
         let (col, row) = (me.column, me.row);
         self.last_click = Some((Instant::now(), col, row));
@@ -642,6 +702,10 @@ impl App {
         if in_rect(hits.backup_btn, col, row) { self.do_backup(db); return; }
         for (r, rk) in &hits.range_tabs { if in_rect(*r, col, row) {
             if *rk == RangeKind::Custom { self.open_custom_range(); } else { self.set_range(db, *rk); }
+            return;
+        }}
+        for (r, cat, pane) in &hits.dash_panes { if in_rect(*r, col, row) {
+            self.focus_dash_pane(*cat, *pane);
             return;
         }}
         for (r, idx) in &hits.column_headers { if in_rect(*r, col, row) { self.sel_col = *idx; return; } }

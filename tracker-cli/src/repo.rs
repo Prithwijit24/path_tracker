@@ -352,7 +352,6 @@ impl<'a> Repo<'a> {
                 let (task, bucket) = r?;
                 if bucket == "today" { today_tasks.push(task); } else { overdue.push(task); }
             }
-            overdue.truncate(30);
         }
 
         // streak: consecutive days ending today/yesterday with any completion

@@ -1,6 +1,6 @@
 //! Rendering + hitboxes. Zero application state mutation besides hitboxes.
 
-use chrono::{Datelike, NaiveDate};
+use chrono::NaiveDate;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -9,7 +9,7 @@ use ratatui::widgets::{Block, Borders, Clear, List, ListItem, Paragraph, Wrap};
 use ratatui::symbols;
 use ratatui::Frame;
 
-use crate::app::{App, DetailFocus, Hitboxes, Modal, ModalAction, Page, RangeKind};
+use crate::app::{App, DashPane, DetailFocus, Hitboxes, Modal, ModalAction, Page, RangeKind};
 use crate::clock::{draw_clock, format_hms};
 use crate::repo::{bucket_completions, bucket_series, category_label, Task, CATEGORIES};
 use crate::theme;
@@ -117,10 +117,12 @@ fn shortcut_lines(app: &App) -> Vec<Line<'static>> {
             shortcut("Tab", "switch view"),
             shortcut("1-5", "time range"),
             shortcut("←/→", "range · r refresh"),
+            shortcut("↑/↓", "scroll · [ ] pane"),
+            shortcut("PgUp/Dn", "page · Home/End"),
             shortcut("Enter", "open Board"),
             global_shortcuts_line(),
             shortcut("?", "all shortcuts"),
-            dim(" h/l = ←/→ · j/k = ↑/↓"),
+            dim(" click pane · wheel scroll"),
         ],
         Page::Board => vec![
             shortcut("←/→", "column (h/l)"),
@@ -194,28 +196,36 @@ fn format_short_duration(total: i64) -> String {
     if h > 0 { format!("{h}h {m:02}m") } else { format!("{m}m") }
 }
 
-fn draw_dashboard(f: &mut Frame, app: &App, hits: &mut Hitboxes, area: Rect) {
+fn draw_dashboard(f: &mut Frame, app: &mut App, hits: &mut Hitboxes, area: Rect) {
     // Slim header (range tabs + date), two rows of bordered KPI cards, then charts.
     let rows = Layout::default().direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Length(1), Constraint::Length(6), Constraint::Min(8)])
+        .constraints([Constraint::Length(1), Constraint::Length(6), Constraint::Min(8)])
         .split(area);
 
+    let header = Layout::default().direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(72), Constraint::Percentage(28)]).split(rows[0]);
     let cols = Layout::default().direction(Direction::Horizontal)
-        .constraints([Constraint::Ratio(1, 5); 5]).split(rows[0]);
+        .constraints([Constraint::Ratio(1, 5); 5]).split(header[0]);
     for (i, rk) in RangeKind::ALL.iter().enumerate() {
         let rect = cols[i];
         hits.range_tabs.push((rect, *rk));
         let active = app.range == *rk;
-        let label = format!(" {} ", rk.label());
+        let label = rk.label();
+        let text = if rect.width as usize >= label.len() + 2 { format!(" {label} ") } else { label.to_string() };
         let style = if active { theme::active_pill() } else { theme::inactive_pill() };
-        f.render_widget(Paragraph::new(label).style(style).alignment(Alignment::Center), rect);
+        f.render_widget(Paragraph::new(text).style(style).alignment(Alignment::Center), rect);
     }
     let (s_date, e_date) = app.current_range();
-    let range_text = format!(" {} → {}   ·   {} ",
-        s_date.format("%d %b"), e_date.format("%d %b"),
-        if app.range == RangeKind::Custom { "Custom range" } else { "1-5 or h/l to switch" });
+    let mut range_text = format!("{} → {}", s_date.format("%d %b"), e_date.format("%d %b"));
+    let date_w = header[1].width as usize;
+    if date_w >= range_text.chars().count() + 6 {
+        range_text.push_str(" · h/l");
+    }
+    if date_w > range_text.chars().count() {
+        range_text.push(' ');
+    }
     f.render_widget(Paragraph::new(Span::styled(range_text, Style::default().fg(theme::muted())))
-        .alignment(Alignment::Center), rows[1]);
+        .alignment(Alignment::Right), header[1]);
 
     let k = &app.dashboard;
     let pct = if k.tasks_scheduled > 0 { (k.completed_scheduled * 100) / k.tasks_scheduled } else { 0 };
@@ -241,7 +251,7 @@ fn draw_dashboard(f: &mut Frame, app: &App, hits: &mut Hitboxes, area: Rect) {
         ],
     ];
     let kpi_rows = Layout::default().direction(Direction::Vertical)
-        .constraints([Constraint::Length(3), Constraint::Length(3)]).split(rows[2]);
+        .constraints([Constraint::Length(3), Constraint::Length(3)]).split(rows[1]);
     for (row_idx, row_cards) in cards.iter().enumerate() {
         let cols = Layout::default().direction(Direction::Horizontal)
             .constraints([Constraint::Ratio(1, 5); 5]).split(kpi_rows[row_idx]);
@@ -255,7 +265,7 @@ fn draw_dashboard(f: &mut Frame, app: &App, hits: &mut Hitboxes, area: Rect) {
         }
     }
 
-    draw_charts(f, app, rows[3]);
+    draw_charts(f, app, hits, rows[2]);
 }
 
 /// Render bars that fill the panel width, with value labels above each bar
@@ -411,16 +421,6 @@ fn draw_donut(f: &mut Frame, area: Rect, app: &App) {
     f.render_widget(canvas, pie);
 }
 
-fn draw_weekday_panel(f: &mut Frame, area: Rect, app: &App) {
-    let mut counts = [0u64; 7];
-    for p in &app.dashboard.series {
-        counts[p.date.weekday().num_days_from_monday() as usize] += p.completed.max(0) as u64;
-    }
-    let data: Vec<(String, u64)> = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-        .iter().zip(counts.iter()).map(|(d, v)| ((*d).to_string(), *v)).collect();
-    vertical_bars(f, area, " By weekday ", &data, theme::warn());
-}
-
 struct TodayTopic<'a> {
     id: &'a str,
     title: &'a str,
@@ -434,9 +434,9 @@ struct TodaySubtopic<'a> {
     tasks: Vec<&'a Task>,
 }
 
-/// Group today's tasks into topic -> subtopic -> task, preserving first-seen order.
-fn group_today_tasks(tasks: &[Task]) -> Vec<TodayTopic<'_>> {
-    let mut topics: Vec<TodayTopic<'_>> = Vec::new();
+/// Group tasks into topic -> subtopic -> task, preserving first-seen order.
+fn group_today_tasks<'a>(tasks: impl IntoIterator<Item = &'a Task>) -> Vec<TodayTopic<'a>> {
+    let mut topics: Vec<TodayTopic<'a>> = Vec::new();
     for task in tasks {
         let ti = match topics.iter().position(|t| t.id == task.topic_id) {
             Some(i) => i,
@@ -476,8 +476,15 @@ fn clip_text(s: &str, max: usize) -> String {
     out
 }
 
-/// Full tree: every topic, subtopic and task on its own indented row.
-fn today_tree_full_lines(tree: &[TodayTopic<'_>], width: usize) -> Vec<Line<'static>> {
+fn tree_line_count(tree: &[TodayTopic<'_>]) -> usize {
+    tree.iter().map(|t| 1 + t.subtopics.iter().map(|s| 1 + s.tasks.len()).sum::<usize>()).sum()
+}
+
+/// Tree lines with indentation that adapts to the narrow category panes.
+/// Every topic, subtopic and task stays on its own line; the pane scrolls when needed.
+fn today_tree_lines(tree: &[TodayTopic<'_>], width: usize) -> Vec<Line<'static>> {
+    let wide = width >= 18;
+    let medium = width >= 10;
     let mut lines = Vec::new();
     for topic in tree {
         let color = theme::cat_color(topic.category);
@@ -485,68 +492,43 @@ fn today_tree_full_lines(tree: &[TodayTopic<'_>], width: usize) -> Vec<Line<'sta
             clip_text(&format!("▾ {}", topic.title), width),
             Style::default().fg(color).add_modifier(Modifier::BOLD),
         )));
+        let sub_count = topic.subtopics.len();
         for (si, sub) in topic.subtopics.iter().enumerate() {
-            let last_sub = si + 1 == topic.subtopics.len();
+            let last_sub = si + 1 == sub_count;
             let branch = if last_sub { "└" } else { "├" };
+            let sub_prefix = if wide {
+                format!("  {branch} ")
+            } else if medium {
+                format!(" {branch} ")
+            } else {
+                format!("{branch} ")
+            };
+            let sub_text = format!("{sub_prefix}{}", clip_text(sub.title, width.saturating_sub(sub_prefix.chars().count())));
             lines.push(Line::from(Span::styled(
-                clip_text(&format!("  {branch} {}", sub.title), width),
+                clip_text(&sub_text, width),
                 Style::default().fg(theme::muted()).add_modifier(Modifier::BOLD),
             )));
-            let cont = if last_sub { "    " } else { "  │ " };
-            let title_budget = width.saturating_sub(6);
+            let task_prefix = if wide {
+                if last_sub { "    " } else { "  │ " }
+            } else if medium {
+                " "
+            } else {
+                ""
+            };
+            let task_budget = width.saturating_sub(task_prefix.chars().count() + 2);
             for task in &sub.tasks {
                 let (mark, mark_color) = if task.status == "completed" {
                     ("✓", theme::good())
                 } else {
                     ("○", theme::muted())
                 };
-                lines.push(Line::from(vec![
-                    Span::styled(cont.to_string(), Style::default().fg(theme::border())),
-                    Span::styled(format!("{mark} "), Style::default().fg(mark_color)),
-                    Span::styled(clip_text(&task.title, title_budget), Style::default().fg(theme::text())),
-                ]));
-            }
-        }
-    }
-    lines
-}
-
-/// Compact tree for tight panels: one "topic › subtopic" header per group, tasks below it.
-fn today_tree_compact_lines(tree: &[TodayTopic<'_>], width: usize) -> Vec<Line<'static>> {
-    let mut lines = Vec::new();
-    for topic in tree {
-        let color = theme::cat_color(topic.category);
-        for sub in &topic.subtopics {
-            let prefix = "▾ ";
-            let sep = " › ";
-            let avail = width.saturating_sub(prefix.chars().count() + sep.chars().count());
-            let (topic_show, sub_show) = if topic.title.chars().count() + sub.title.chars().count() <= avail {
-                (topic.title.to_string(), sub.title.to_string())
-            } else {
-                let topic_share = (avail + 1) / 2;
-                let sub_share = avail.saturating_sub(topic_share);
-                (clip_text(topic.title, topic_share.min(avail)), clip_text(sub.title, sub_share))
-            };
-            lines.push(Line::from(vec![
-                Span::styled(prefix, Style::default().fg(color).add_modifier(Modifier::BOLD)),
-                Span::styled(topic_show, Style::default().fg(color).add_modifier(Modifier::BOLD)),
-                Span::styled(sep, Style::default().fg(theme::muted())),
-                Span::styled(sub_show, Style::default().fg(theme::muted()).add_modifier(Modifier::BOLD)),
-            ]));
-            let title_budget = width.saturating_sub(6);
-            for (ti, task) in sub.tasks.iter().enumerate() {
-                let last_task = ti + 1 == sub.tasks.len();
-                let branch = if last_task { "  └ " } else { "  ├ " };
-                let (mark, mark_color) = if task.status == "completed" {
-                    ("✓", theme::good())
-                } else {
-                    ("○", theme::muted())
-                };
-                lines.push(Line::from(vec![
-                    Span::styled(branch.to_string(), Style::default().fg(theme::border())),
-                    Span::styled(format!("{mark} "), Style::default().fg(mark_color)),
-                    Span::styled(clip_text(&task.title, title_budget), Style::default().fg(theme::text())),
-                ]));
+                let mut spans = Vec::new();
+                if !task_prefix.is_empty() {
+                    spans.push(Span::styled(task_prefix.to_string(), Style::default().fg(theme::border())));
+                }
+                spans.push(Span::styled(format!("{mark} "), Style::default().fg(mark_color)));
+                spans.push(Span::styled(clip_text(&task.title, task_budget), Style::default().fg(theme::text())));
+                lines.push(Line::from(spans));
             }
         }
     }
@@ -563,76 +545,180 @@ fn overdue_line(t: &Task, width: usize) -> Line<'static> {
     ])
 }
 
-fn today_lines_for(tree: &[TodayTopic<'_>], width: usize, max_rows: usize) -> Vec<Line<'static>> {
-    if max_rows == 0 { return Vec::new(); }
-    if tree.is_empty() {
-        return vec![Line::from(Span::styled("Nothing today.", Style::default().fg(theme::muted())))];
+fn pane_header(label: &str, count: &str, width: usize, active: bool) -> String {
+    let full = if count.is_empty() { label.to_string() } else { format!("{label} {count}") };
+    let mut candidates = Vec::new();
+    if active { candidates.push(format!("▸ {full}")); }
+    candidates.push(full);
+    candidates.push(label.to_string());
+    for c in candidates {
+        if c.chars().count() <= width { return c; }
     }
-    let full = today_tree_full_lines(tree, width);
-    let mut lines = if full.len() <= max_rows { full } else { today_tree_compact_lines(tree, width) };
-    lines.truncate(max_rows);
-    lines
+    clip_text(label, width)
 }
 
-fn draw_compact_lists(f: &mut Frame, area: Rect, app: &App) {
-    let tree = group_today_tasks(&app.dashboard.today_tasks);
-    let overdue = &app.dashboard.overdue;
-    if area.height < 8 {
-        // Short dashboards: today's tree and overdue share one box.
-        let block = chart_block(" Today / Late ", theme::cat_color("technical"));
-        f.render_widget(block.clone(), area);
-        let inner = block.inner(area);
-        let max_rows = inner.height as usize;
-        let reserve = if overdue.is_empty() { 0 } else { 1 };
-        let today_budget = max_rows.saturating_sub(reserve);
-        let mut lines = if tree.is_empty() && today_budget == 0 {
-            Vec::new()
-        } else if tree.is_empty() {
-            vec![Line::from(Span::styled("Nothing today.", Style::default().fg(theme::muted())))]
-        } else {
-            today_lines_for(&tree, inner.width as usize, today_budget)
-        };
-        let remaining = max_rows.saturating_sub(lines.len());
-        for t in overdue.iter().take(remaining) {
-            lines.push(overdue_line(t, inner.width as usize));
-        }
-        if lines.is_empty() {
-            lines.push(Line::from(Span::styled("Nothing due today.", Style::default().fg(theme::good()))));
-        }
-        f.render_widget(Paragraph::new(lines), inner);
-        return;
+fn render_scrollable(
+    f: &mut Frame,
+    area: Rect,
+    lines: &[Line<'static>],
+    scroll: &mut usize,
+    thumb_color: ratatui::style::Color,
+    show_scrollbar: bool,
+) {
+    if area.height == 0 || area.width == 0 { return; }
+    let height = area.height as usize;
+    let max_scroll = lines.len().saturating_sub(height);
+    if *scroll > max_scroll { *scroll = max_scroll; }
+    let start = *scroll;
+    let end = (start + height).min(lines.len());
+    if start < end {
+        let text_w = area.width.saturating_sub(show_scrollbar as u16);
+        let text_area = Rect { width: text_w, ..area };
+        f.render_widget(Paragraph::new(lines[start..end].to_vec()), text_area);
     }
+    if show_scrollbar && area.width >= 2 {
+        let x = area.x + area.width - 1;
+        let track_h = area.height as usize;
+        let thumb_h = ((track_h * track_h) / lines.len().max(1)).clamp(1, track_h);
+        let thumb_top = if max_scroll == 0 { 0 } else { (start * (track_h - thumb_h)) / max_scroll };
+        let buf = f.buffer_mut();
+        for dy in 0..track_h {
+            let is_thumb = dy >= thumb_top && dy < thumb_top + thumb_h;
+            let (symbol, fg) = if is_thumb { ("█", thumb_color) } else { ("│", theme::border_soft()) };
+            buf[(x, area.y + dy as u16)].set_symbol(symbol).set_fg(fg).set_bg(theme::panel());
+        }
+    }
+}
 
-    let full_lines = today_tree_full_lines(&tree, area.width.saturating_sub(2) as usize).len();
-    let desired = if tree.is_empty() { 1 } else { full_lines };
-    let max_today = area.height.saturating_sub(3);
-    let today_h = ((desired + 2) as u16).clamp(3, max_today.max(3));
-    let rows = Layout::default().direction(Direction::Vertical)
-        .constraints([Constraint::Length(today_h), Constraint::Min(3)]).split(area);
-
-    let today_block = chart_block(" Today ", theme::cat_color("technical"));
-    let today_inner = today_block.inner(rows[0]);
-    let today = today_lines_for(&tree, today_inner.width as usize, today_inner.height as usize);
-    f.render_widget(Paragraph::new(today).block(today_block), rows[0]);
-
-    let overdue_block = chart_block(" Overdue ", theme::bad());
-    let overdue_inner = overdue_block.inner(rows[1]);
-    let overdue_lines: Vec<Line<'static>> = if overdue.is_empty() {
-        vec![Line::from(Span::styled("No overdue.", Style::default().fg(theme::good())))]
+fn draw_category_box(
+    f: &mut Frame,
+    app: &mut App,
+    hits: &mut Hitboxes,
+    area: Rect,
+    cat_idx: usize,
+    cat: &str,
+    focus_cat: usize,
+    focus_pane: DashPane,
+) {
+    let focused_box = focus_cat == cat_idx;
+    let color = theme::cat_color(cat);
+    let title = if focused_box {
+        format!(" ▸ {} ", category_label(cat))
     } else {
-        overdue.iter().take(overdue_inner.height as usize)
-            .map(|t| overdue_line(t, overdue_inner.width as usize))
-            .collect()
+        format!(" {} ", category_label(cat))
     };
-    f.render_widget(Paragraph::new(overdue_lines).block(overdue_block), rows[1]);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(if focused_box { color } else { theme::border_soft() }))
+        .style(theme::surface())
+        .title(Span::styled(title, Style::default().fg(color).add_modifier(Modifier::BOLD)));
+    f.render_widget(block.clone(), area);
+    let inner = block.inner(area);
+    if inner.height == 0 || inner.width < 5 { return; }
+
+    // Today tree on the left, overdue list on the right of the same category box.
+    let avail = inner.width - 1; // 1-column vertical divider
+    let overdue_min = if avail >= 20 { 9 } else { 7 };
+    let overdue_w = (((avail as u32 * 40 + 50) / 100) as u16)
+        .max(overdue_min)
+        .min(avail.saturating_sub(4))
+        .max(1);
+    let today_w = avail.saturating_sub(overdue_w);
+    let today_area = Rect { x: inner.x, y: inner.y, width: today_w, height: inner.height };
+    let div_x = inner.x + today_w;
+    let overdue_area = Rect { x: div_x + 1, y: inner.y, width: overdue_w, height: inner.height };
+    hits.dash_panes.push((today_area, cat_idx, DashPane::Today));
+    hits.dash_panes.push((overdue_area, cat_idx, DashPane::Overdue));
+
+    let content_h = inner.height.saturating_sub(1);
+    let today_content = Rect { x: today_area.x, y: today_area.y + 1, width: today_area.width, height: content_h };
+    let overdue_content = Rect { x: overdue_area.x, y: overdue_area.y + 1, width: overdue_area.width, height: content_h };
+
+    // Build owned lines while borrowing dashboard data; scroll state is updated afterwards.
+    let (today_lines, overdue_lines, today_sb, overdue_sb, today_done, today_total, overdue_n) = {
+        let tree = group_today_tasks(app.dashboard.today_tasks.iter().filter(|t| t.category == cat));
+        let (today_done, today_total) = if tree.is_empty() {
+            (0, 0)
+        } else {
+            let total: usize = tree.iter().flat_map(|t| &t.subtopics).map(|s| s.tasks.len()).sum();
+            let done: usize = tree.iter().flat_map(|t| &t.subtopics).flat_map(|s| &s.tasks)
+                .filter(|t| t.status == "completed").count();
+            (done, total)
+        };
+        let raw_today_lines = if tree.is_empty() { 1 } else { tree_line_count(&tree) };
+        let today_sb = raw_today_lines > content_h as usize && today_area.width >= 6;
+        let today_text_w = today_area.width.saturating_sub(today_sb as u16) as usize;
+        let today_lines = if tree.is_empty() {
+            vec![Line::from(Span::styled(
+                clip_text("Nothing today.", today_text_w),
+                Style::default().fg(theme::muted()),
+            ))]
+        } else {
+            today_tree_lines(&tree, today_text_w)
+        };
+
+        let overdue_tasks: Vec<&Task> = app.dashboard.overdue.iter().filter(|t| t.category == cat).collect();
+        let overdue_n = overdue_tasks.len();
+        let overdue_sb = overdue_n.max(1) > content_h as usize && overdue_area.width >= 6;
+        let overdue_text_w = overdue_area.width.saturating_sub(overdue_sb as u16) as usize;
+        let overdue_lines = if overdue_tasks.is_empty() {
+            vec![Line::from(Span::styled(
+                clip_text("No overdue.", overdue_text_w),
+                Style::default().fg(theme::good()),
+            ))]
+        } else {
+            overdue_tasks.iter().map(|t| overdue_line(t, overdue_text_w)).collect()
+        };
+        (today_lines, overdue_lines, today_sb, overdue_sb, today_done, today_total, overdue_n)
+    };
+
+    let today_active = focused_box && focus_pane == DashPane::Today;
+    let overdue_active = focused_box && focus_pane == DashPane::Overdue;
+    let today_count = if today_total > 0 { format!("{today_done}/{today_total}") } else { String::new() };
+    let overdue_count = if overdue_n > 0 { overdue_n.to_string() } else { String::new() };
+    let today_hdr = Rect { x: today_area.x, y: inner.y, width: today_area.width, height: 1 };
+    let overdue_hdr = Rect { x: overdue_area.x, y: inner.y, width: overdue_area.width, height: 1 };
+    let header_style = |active: bool| if active {
+        Style::default().bg(color).fg(theme::bg()).add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(theme::muted()).add_modifier(Modifier::BOLD)
+    };
+    f.render_widget(
+        Paragraph::new(pane_header("Today", &today_count, today_area.width as usize, today_active))
+            .style(header_style(today_active)),
+        today_hdr,
+    );
+    f.render_widget(
+        Paragraph::new(pane_header("Overdue", &overdue_count, overdue_area.width as usize, overdue_active))
+            .style(header_style(overdue_active)),
+        overdue_hdr,
+    );
+
+    {
+        let buf = f.buffer_mut();
+        let div_color = if focused_box { theme::border() } else { theme::border_soft() };
+        for y in inner.y..inner.y + inner.height {
+            buf[(div_x, y)].set_symbol("│").set_fg(div_color).set_bg(theme::panel());
+        }
+    }
+
+    let today_thumb = if today_active { color } else { theme::muted() };
+    let overdue_thumb = if overdue_active { color } else { theme::muted() };
+    render_scrollable(f, today_content, &today_lines, &mut app.dash_today_scroll[cat_idx], today_thumb, today_sb);
+    render_scrollable(f, overdue_content, &overdue_lines, &mut app.dash_overdue_scroll[cat_idx], overdue_thumb, overdue_sb);
 }
 
-fn draw_charts(f: &mut Frame, app: &App, area: Rect) {
+fn draw_charts(f: &mut Frame, app: &mut App, hits: &mut Hitboxes, area: Rect) {
+    // Keep the category boxes (bottom) taller than the chart strip while leaving
+    // the donut enough room for its legend plus at least a couple of pie rows.
+    let top_h = (((area.height as u32 * 42) / 100) as u16)
+        .max(5)
+        .min(area.height.saturating_sub(3).max(3));
     let rows = Layout::default().direction(Direction::Vertical)
-        .constraints([Constraint::Percentage(45), Constraint::Percentage(55)]).split(area);
+        .constraints([Constraint::Length(top_h), Constraint::Min(3)]).split(area);
 
     let top = Layout::default().direction(Direction::Horizontal)
-        .constraints([Constraint::Ratio(1, 2), Constraint::Ratio(1, 2)]).split(rows[0]);
+        .constraints([Constraint::Ratio(1, 3); 3]).split(rows[0]);
     let max_bars = top[0].height.saturating_sub(2).min(8).max(1) as usize;
     let comp: Vec<(String, u64)> = bucket_completions(&app.dashboard.series, max_bars).into_iter()
         .map(|(l, v)| (short_label(&l), v.max(0) as u64)).collect();
@@ -640,12 +726,15 @@ fn draw_charts(f: &mut Frame, app: &App, area: Rect) {
     let time: Vec<(String, u64)> = bucket_series(&app.dashboard.series, max_bars).into_iter()
         .map(|(l, v)| (short_label(&l), (v / 60).max(0) as u64)).collect();
     vertical_bars(f, top[1], " Focused minutes ", &time, theme::accent());
+    draw_donut(f, top[2], app);
 
     let bottom = Layout::default().direction(Direction::Horizontal)
-        .constraints([Constraint::Ratio(1, 3), Constraint::Ratio(1, 3), Constraint::Ratio(1, 3)]).split(rows[1]);
-    draw_donut(f, bottom[0], app);
-    draw_weekday_panel(f, bottom[1], app);
-    draw_compact_lists(f, bottom[2], app);
+        .constraints([Constraint::Ratio(1, 3); 3]).split(rows[1]);
+    let focus_cat = app.dash_focus_cat;
+    let focus_pane = app.dash_focus_pane;
+    for (i, cat) in CATEGORIES.iter().enumerate() {
+        draw_category_box(f, app, hits, bottom[i], i, cat, focus_cat, focus_pane);
+    }
 }
 
 fn short_label(label: &str) -> String {

@@ -224,7 +224,7 @@ mod tests {
     }
 
     #[test]
-    fn today_panel_renders_topic_subtopic_task_tree() {
+    fn dashboard_splits_categories_with_today_tree_and_overdue_side_by_side() {
         let db = temp_db();
         let repo = Repo::new(&db.con);
         let today = Local::now().date_naive();
@@ -233,34 +233,176 @@ mod tests {
         let task = repo.create_task(&sorting, "Merge sort", today, "").unwrap();
         repo.set_task_completed(&task, true).unwrap();
         repo.create_task(&sorting, "Quick sort", today, "").unwrap();
+        repo.create_task(&sorting, "Overdue reading", today - chrono::Duration::days(2), "").unwrap();
+        let rel = repo.create_topic("theoretical", "Relativity", "").unwrap();
+        let frames = repo.create_subtopic(&rel, "Frames", "").unwrap();
+        repo.create_task(&frames, "Lorentz", today, "").unwrap();
         let rust = repo.create_topic("technical", "Rust", "").unwrap();
         let ownership = repo.create_subtopic(&rust, "Ownership", "").unwrap();
         repo.create_task(&ownership, "Borrow rules", today, "").unwrap();
+        let comms = repo.create_topic("soft_skills", "Comms", "").unwrap();
+        let listening = repo.create_subtopic(&comms, "Listening", "").unwrap();
+        repo.create_task(&listening, "Practice", today, "").unwrap();
         let mut app = App::new(&db).unwrap();
 
-        let (text, _) = render(&mut app, 140, 42);
+        let (text, hits) = render(&mut app, 140, 42);
+        assert!(!text.contains("By weekday"), "By weekday panel must be removed");
+        for label in ["Theoretical", "Technical", "Soft Skills"] {
+            assert!(text.contains(label), "category box '{label}' missing:\n{text}");
+        }
+        // Six panes: Today and Overdue on the right side of the same category box.
+        assert_eq!(hits.dash_panes.len(), 6);
+        for cat in 0..3 {
+            let today_rect = hits.dash_panes.iter()
+                .find(|(_, c, p)| *c == cat && *p == app::DashPane::Today).unwrap().0;
+            let overdue_rect = hits.dash_panes.iter()
+                .find(|(_, c, p)| *c == cat && *p == app::DashPane::Overdue).unwrap().0;
+            assert!(overdue_rect.x > today_rect.x, "overdue must be right of today in category {cat}");
+            assert_eq!(overdue_rect.y, today_rect.y);
+            assert_eq!(overdue_rect.height, today_rect.height);
+            // Both panes sit inside the same box (gap is just the divider column).
+            assert_eq!(overdue_rect.x, today_rect.x + today_rect.width + 1);
+        }
+
         let lines: Vec<&str> = text.lines().collect();
         let row = |needle: &str| lines.iter().position(|l| l.contains(needle))
-            .unwrap_or_else(|| panic!("missing '{needle}' in today tree:\n{text}"));
+            .unwrap_or_else(|| panic!("missing '{needle}' in dashboard:\n{text}"));
         let topic1 = row("▾ Algorithms");
         let sub1 = row("Sorting");
-        let task_done = row("Merge sort");
-        let task_open = row("Quick sort");
-        let topic2 = row("▾ Rust");
-        let sub2 = row("Ownership");
-        let task3 = row("Borrow rules");
+        let task_done = row("✓ Merge sort");
+        let task_open = row("○ Quick sort");
+        let topic2 = row("▾ Relativity");
+        let sub2 = row("Frames");
+        let task3 = row("Lorentz");
         assert!(
-            topic1 < sub1 && sub1 < task_done && task_done < task_open
-                && task_open < topic2 && topic2 < sub2 && sub2 < task3,
-            "today panel must render topic -> subtopic -> task order:\n{text}"
+            topic1 < sub1 && sub1 < task_done && sub1 < task_open
+                && task_done < topic2 && task_open < topic2
+                && topic2 < sub2 && sub2 < task3,
+            "Theoretical box must render topic -> subtopic -> task order:\n{text}"
         );
         assert!(lines[task_done].contains('✓'), "completed task mark missing");
         assert!(lines[task_open].contains('○'), "pending task mark missing");
+        assert!(text.contains("▾ Rust") && text.contains("Borrow rules"));
+        assert!(text.contains("▾ Comms") && text.contains("Practice"));
 
-        // Compact terminal still shows a tree under the combined Today / Late panel.
-        let (small, _) = render(&mut app, 80, 24);
-        assert!(small.contains("Today / Late") && small.contains('▾') && small.contains('├'),
-            "compact today panel should keep tree structure:\n{small}");
+        // Overdue task sits to the right of the Today tree, inside Theoretical's box.
+        let overdue_row = row("! Overdue");
+        let overdue_col = lines[overdue_row].find("! Overdue")
+            .map(|byte| lines[overdue_row][..byte].chars().count()).unwrap();
+        let today0 = hits.dash_panes.iter()
+            .find(|(_, c, p)| *c == 0 && *p == app::DashPane::Today).unwrap().0;
+        let overdue0 = hits.dash_panes.iter()
+            .find(|(_, c, p)| *c == 0 && *p == app::DashPane::Overdue).unwrap().0;
+        assert!(overdue_col >= overdue0.x as usize && overdue_col < (overdue0.x + overdue0.width) as usize,
+            "overdue text must be inside the right-hand pane of Theoretical: col {overdue_col}\n{text}");
+        assert!(today0.x < overdue0.x);
+
+        // Compact terminal keeps all three category boxes and the tree markers.
+        let (small, hits_small) = render(&mut app, 80, 24);
+        assert!(!small.contains("By weekday"));
+        assert_eq!(hits_small.dash_panes.len(), 6);
+        for label in ["Theoretical", "Technical", "Soft Skills"] {
+            assert!(small.contains(label), "category box '{label}' missing at 80x24:\n{small}");
+        }
+        assert!(small.contains("Today") && small.contains("Overdue"), "pane headers missing at 80x24");
+        assert!(small.contains('▾') && small.contains('└') && small.contains('✓') && small.contains('○'),
+            "tree markers missing at 80x24:\n{small}");
+    }
+
+    #[test]
+    fn dashboard_category_panes_scroll_by_keyboard_and_mouse() {
+        let db = temp_db();
+        let repo = Repo::new(&db.con);
+        let today = Local::now().date_naive();
+        let tid = repo.create_topic("theoretical", "Algorithms", "").unwrap();
+        let sid = repo.create_subtopic(&tid, "Sorting", "").unwrap();
+        for i in 1..=15 {
+            repo.create_task(&sid, &format!("Task {i:02}"), today, "").unwrap();
+        }
+        for i in 1..=8 {
+            repo.create_task(&sid, &format!("L-{i:02}"), today - chrono::Duration::days(1), "").unwrap();
+        }
+        let rid = repo.create_topic("technical", "Rust", "").unwrap();
+        let rsid = repo.create_subtopic(&rid, "Ownership", "").unwrap();
+        repo.create_task(&rsid, "Borrow rules", today, "").unwrap();
+        let mut app = App::new(&db).unwrap();
+        let key = |code: KeyCode| crossterm::event::KeyEvent::new(code, KeyModifiers::NONE);
+        let task_titles: Vec<String> = app.dashboard.today_tasks.iter()
+            .filter(|t| t.topic_id == tid).map(|t| t.title.clone()).collect();
+        let late_titles: Vec<String> = app.dashboard.overdue.iter()
+            .filter(|t| t.topic_id == tid).map(|t| t.title.clone()).collect();
+        assert_eq!(task_titles.len(), 15);
+        assert_eq!(late_titles.len(), 8);
+
+        let (initial, _) = render(&mut app, 100, 30);
+        assert!(initial.contains(&task_titles[0]));
+        assert!(initial.contains("▸ Today 0/15"), "active Today header/count missing:\n{initial}");
+        assert!(initial.contains("Overdue 8"), "overdue count missing:\n{initial}");
+
+        // Default focus is Theoretical -> Today. PageDown scrolls the tree.
+        app.handle_key(&db, key(KeyCode::PageDown));
+        let (paged, _) = render(&mut app, 100, 30);
+        assert_eq!(app.dash_today_scroll[0], 5);
+        assert!(!paged.contains(&task_titles[0]), "scrolled view should hide early tasks:\n{paged}");
+        assert!(paged.contains(&task_titles[5]), "scrolled view should reveal later tasks:\n{paged}");
+
+        // End goes to the bottom and clamps to the content height on draw.
+        app.handle_key(&db, key(KeyCode::End));
+        let (bottom, _) = render(&mut app, 100, 30);
+        assert_eq!(app.dash_today_scroll[0], 10);
+        assert!(bottom.contains(&task_titles[14]), "End should reveal the last task:\n{bottom}");
+        assert!(!bottom.contains(&task_titles[0]), "End should hide the first task:\n{bottom}");
+        app.handle_key(&db, key(KeyCode::Home));
+        let _ = render(&mut app, 100, 30);
+        assert_eq!(app.dash_today_scroll[0], 0);
+
+        // ']' moves focus to Theoretical -> Overdue in the same box.
+        app.handle_key(&db, key(KeyCode::Char(']')));
+        assert_eq!(app.dash_focus_pane, app::DashPane::Overdue);
+        let (focused, hits) = render(&mut app, 100, 30);
+        assert!(focused.contains("▸ Theoretical") && focused.contains("Overdue 8"),
+            "focused overdue pane header missing:\n{focused}");
+
+        // Mouse wheel over the overdue pane focuses and scrolls it (clamped).
+        let overdue_rect = hits.dash_panes.iter()
+            .find(|(_, c, p)| *c == 0 && *p == app::DashPane::Overdue).unwrap().0;
+        app.handle_mouse(&db, crossterm::event::MouseEvent {
+            kind: crossterm::event::MouseEventKind::ScrollDown,
+            column: overdue_rect.x,
+            row: overdue_rect.y + 1,
+            modifiers: KeyModifiers::NONE,
+        }, &hits);
+        let _ = render(&mut app, 100, 30);
+        assert_eq!(app.dash_overdue_scroll[0], 1);
+        assert_eq!(app.dash_today_scroll[0], 0, "scrolling overdue must not move Today");
+        for _ in 0..20 {
+            app.handle_mouse(&db, crossterm::event::MouseEvent {
+                kind: crossterm::event::MouseEventKind::ScrollDown,
+                column: overdue_rect.x,
+                row: overdue_rect.y + 1,
+                modifiers: KeyModifiers::NONE,
+            }, &hits);
+        }
+        let (overdue_bottom, _) = render(&mut app, 100, 30);
+        assert!(overdue_bottom.contains(&late_titles[7]),
+            "overdue list should scroll to its last item:\n{overdue_bottom}");
+        assert!(!overdue_bottom.contains(&late_titles[0]),
+            "overdue scroll should hide the first item:\n{overdue_bottom}");
+
+        // Clicking another category's pane focuses it; '[' wraps back.
+        let tech_today = hits.dash_panes.iter()
+            .find(|(_, c, p)| *c == 1 && *p == app::DashPane::Today).unwrap().0;
+        app.handle_mouse(&db, crossterm::event::MouseEvent {
+            kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            column: tech_today.x,
+            row: tech_today.y,
+            modifiers: KeyModifiers::NONE,
+        }, &hits);
+        assert_eq!(app.dash_focus_cat, 1);
+        assert_eq!(app.dash_focus_pane, app::DashPane::Today);
+        app.handle_key(&db, key(KeyCode::Char('[')));
+        assert_eq!(app.dash_focus_cat, 0);
+        assert_eq!(app.dash_focus_pane, app::DashPane::Overdue);
     }
 
     #[test]

@@ -19,8 +19,9 @@ The left sidebar always shows the shortcuts for the current page or modal.
 Text fields show a visible cursor while editing.
 
 - Views: top bar only (`Tab` / `Shift+Tab` cycle, `F1` Dashboard, `F2` Board, `Esc` Detail → Board)
-- Mouse: click tabs, range buttons, topic cards, subtopics, `[ ]`, `[edit]`, `[del]`, modal buttons
+- Mouse: click tabs, range buttons, dashboard category panes, topic cards, subtopics, `[ ]`, `[edit]`, `[del]`, modal buttons
 - Dashboard: `1-5` range, `←/→` or `h/l` change range, `r` refresh, `Enter` → Board
+- Dashboard category boxes: `[` / `]` cycle focus across the 6 Today/Overdue panes, `↑/↓` or `j/k` scroll, `PgUp/PgDn` page, `Home/End` jump; click or mouse-wheel over a pane to focus and scroll it
 - Board: `←/→` or `h/l` column, `↑/↓` or `j/k` topic, `Home/End`, `Enter` open, `a` add topic, `e` edit, `d` delete
 - Detail: `←/→` or `h/l` switch pane (Subtopics ↔ Tasks), `↑/↓` or `j/k` move in focused pane, `Home/End`
 - Detail: `Enter` on a subtopic jumps to Tasks, `a` adds a task (or subtopic if none exist), `s` adds a subtopic
