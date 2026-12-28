@@ -116,7 +116,7 @@ fn shortcut_lines(app: &App) -> Vec<Line<'static>> {
         Page::Dashboard => vec![
             shortcut("Tab", "switch view"),
             shortcut("1-5", "time range"),
-            shortcut("←/→", "range · r refresh"),
+            shortcut("h/l", "range · r refresh"),
             shortcut("↑/↓", "scroll · [ ] pane"),
             shortcut("PgUp/Dn", "page · Home/End"),
             shortcut("Enter", "open Board"),
@@ -321,6 +321,141 @@ fn vertical_bars(f: &mut Frame, area: Rect, title: &str, data: &[(String, u64)],
     }
 }
 
+fn draw_centered_label(buf: &mut ratatui::buffer::Buffer, x0: u16, width: u16, y: u16, text: &str, fg: ratatui::style::Color) {
+    let len = text.chars().count() as u16;
+    if width == 0 || len > width { return; }
+    let start = x0 + (width - len) / 2;
+    for (i, ch) in text.chars().enumerate() {
+        let x = start + i as u16;
+        buf[(x, y)].set_symbol(&ch.to_string()).set_fg(fg);
+    }
+}
+
+/// Daily Completions chart: two overlapped bars.
+/// Left: gray = tasks due today, green overlay = completed among them.
+/// Right: the same ratio expressed as a percentage against a full gray track.
+fn draw_daily_completions(f: &mut Frame, area: Rect, scheduled: i64, completed: i64) {
+    let block = chart_block(" Completions ", theme::good());
+    f.render_widget(block.clone(), area);
+    let inner = block.inner(area);
+    if inner.height < 3 || inner.width < 4 { return; }
+
+    let total = scheduled.max(0) as u64;
+    let done = (completed.max(0) as u64).min(total);
+    let pct: u64 = if total > 0 { done * 100 / total } else { 0 };
+    let plot_h = inner.height - 2;
+    let baseline = inner.y + plot_h;
+    let top_label_y = inner.y;
+    let bottom_label_y = inner.y + inner.height - 1;
+
+    let slot = (inner.width / 2).max(1);
+    let bar_w = slot.saturating_sub(2).clamp(2, 12).min(slot);
+    let fill_rows = |value: u64, denominator: u64| -> u16 {
+        if denominator == 0 || value == 0 { return 0; }
+        let rows = ((value * plot_h as u64 + denominator / 2) / denominator) as u16;
+        rows.max(1).min(plot_h)
+    };
+    let green_done_h = fill_rows(done, total);
+    let green_pct_h = fill_rows(pct, 100);
+
+    let buf = f.buffer_mut();
+    for slot_idx in 0..2u16 {
+        let slot_x = inner.x + slot_idx * slot;
+        let x0 = slot_x + (slot - bar_w) / 2;
+        let draw_column = |buf: &mut ratatui::buffer::Buffer, color: ratatui::style::Color, height: u16| {
+            for dy in 0..height {
+                let y = baseline - dy;
+                for dx in 0..bar_w {
+                    buf[(x0 + dx, y)].set_symbol("█").set_fg(color);
+                }
+            }
+        };
+        let green_h = if slot_idx == 0 { green_done_h } else { green_pct_h };
+        if total > 0 {
+            // Gray total / 100% track, with the completion bar fully overlapping it.
+            draw_column(buf, theme::track(), plot_h);
+            if green_h > 0 { draw_column(buf, theme::good(), green_h); }
+        }
+    }
+
+    let label_color = if total > 0 { theme::good() } else { theme::muted() };
+    draw_centered_label(buf, inner.x, slot, top_label_y, &format!("{done}/{total}"), label_color);
+    draw_centered_label(buf, inner.x + slot, slot, top_label_y, &format!("{pct}%"), label_color);
+    let due_label = if slot >= 10 { "Due today" } else { "Due" };
+    let pct_label = if slot >= 10 { "Percent" } else { "Pct" };
+    draw_centered_label(buf, inner.x, slot, bottom_label_y, due_label, theme::muted());
+    draw_centered_label(buf, inner.x + slot, slot, bottom_label_y, pct_label, theme::muted());
+}
+
+/// Daily focused-minutes gauge: a donut whose ring fills toward a 2-hour daily goal.
+const DAILY_FOCUS_GOAL_MINUTES: i64 = 120;
+
+fn draw_focus_donut(f: &mut Frame, area: Rect, total_seconds: i64) {
+    let block = chart_block(" Focused minutes ", theme::accent());
+    f.render_widget(block.clone(), area);
+    let inner = block.inner(area);
+    if inner.height == 0 || inner.width < 4 { return; }
+
+    let minutes = total_seconds.max(0) / 60;
+    let pct = minutes * 100 / DAILY_FOCUS_GOAL_MINUTES;
+    let progress = (minutes as f64 / DAILY_FOCUS_GOAL_MINUTES as f64).clamp(0.0, 1.0);
+    let candidates = [
+        format!("● {minutes}m / {DAILY_FOCUS_GOAL_MINUTES}m · {pct}%"),
+        format!("● {minutes}m · {pct}%"),
+        format!("{minutes}m · {pct}%"),
+        format!("{minutes}m"),
+    ];
+    let label = candidates.iter()
+        .find(|s| s.chars().count() <= inner.width as usize)
+        .cloned()
+        .unwrap_or_else(|| clip_text(&format!("{minutes}m"), inner.width as usize));
+
+    let rows = Layout::default().direction(Direction::Vertical)
+        .constraints([Constraint::Length(1), Constraint::Min(1)]).split(inner);
+    f.render_widget(
+        Paragraph::new(Span::styled(label, Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)))
+            .alignment(Alignment::Center),
+        rows[0],
+    );
+    let pie = rows[1];
+    if pie.height == 0 || pie.width < 4 { return; }
+
+    let w = pie.width as f64;
+    let h = (pie.height * 2) as f64;
+    let cx = (w - 1.0) / 2.0;
+    let cy = (h - 1.0) / 2.0;
+    let r = (((w.min(h) - 1.0) / 2.0) * 0.85).max(1.0);
+    let r_inner = (r - 0.8).max(0.4);
+    let arc_points = |span_deg: f64| -> Vec<(f64, f64)> {
+        let mut coords = Vec::new();
+        let mut d = 0.0;
+        while d < span_deg {
+            // Start at 12 o'clock and fill clockwise.
+            let a = (90.0 - d).to_radians();
+            coords.push((cx + r * a.cos(), cy + r * a.sin()));
+            coords.push((cx + r_inner * a.cos(), cy + r_inner * a.sin()));
+            d += 1.0;
+        }
+        coords
+    };
+    let track = arc_points(360.0);
+    let fill = arc_points(progress * 360.0);
+    let accent = theme::accent();
+    let canvas = Canvas::default()
+        .background_color(theme::panel())
+        .marker(symbols::Marker::Braille)
+        .x_bounds([0.0, w - 1.0])
+        .y_bounds([0.0, h - 1.0])
+        .paint(move |ctx| {
+            use ratatui::widgets::canvas::Points;
+            ctx.draw(&Points { coords: &track, color: theme::border() });
+            if !fill.is_empty() {
+                ctx.draw(&Points { coords: &fill, color: accent });
+            }
+        });
+    f.render_widget(canvas, pie);
+}
+
 fn draw_donut(f: &mut Frame, area: Rect, app: &App) {
     let block = chart_block(" Category share ", theme::cat_color("theoretical"));
     f.render_widget(block.clone(), area);
@@ -328,7 +463,7 @@ fn draw_donut(f: &mut Frame, area: Rect, app: &App) {
     if inner.height < 2 || inner.width < 8 { return; }
 
     let vals: Vec<(String, i64, ratatui::style::Color)> = app.dashboard.category_stats.iter()
-        .map(|c| (c.category.clone(), c.completed_scheduled, theme::cat_color(&c.category)))
+        .map(|c| (c.category.clone(), c.completions, theme::cat_color(&c.category)))
         .collect();
 
     // Legend sits horizontally along the top, using the longest labels that fit.
@@ -719,13 +854,18 @@ fn draw_charts(f: &mut Frame, app: &mut App, hits: &mut Hitboxes, area: Rect) {
 
     let top = Layout::default().direction(Direction::Horizontal)
         .constraints([Constraint::Ratio(1, 3); 3]).split(rows[0]);
-    let max_bars = top[0].height.saturating_sub(2).min(8).max(1) as usize;
-    let comp: Vec<(String, u64)> = bucket_completions(&app.dashboard.series, max_bars).into_iter()
-        .map(|(l, v)| (short_label(&l), v.max(0) as u64)).collect();
-    vertical_bars(f, top[0], " Completions ", &comp, theme::good());
-    let time: Vec<(String, u64)> = bucket_series(&app.dashboard.series, max_bars).into_iter()
-        .map(|(l, v)| (short_label(&l), (v / 60).max(0) as u64)).collect();
-    vertical_bars(f, top[1], " Focused minutes ", &time, theme::accent());
+    if app.range == RangeKind::Daily {
+        draw_daily_completions(f, top[0], app.dashboard.tasks_scheduled, app.dashboard.completed_scheduled);
+        draw_focus_donut(f, top[1], app.dashboard.total_seconds);
+    } else {
+        let max_bars = top[0].height.saturating_sub(2).min(8).max(1) as usize;
+        let comp: Vec<(String, u64)> = bucket_completions(&app.dashboard.series, max_bars).into_iter()
+            .map(|(l, v)| (short_label(&l), v.max(0) as u64)).collect();
+        vertical_bars(f, top[0], " Completions ", &comp, theme::good());
+        let time: Vec<(String, u64)> = bucket_series(&app.dashboard.series, max_bars).into_iter()
+            .map(|(l, v)| (short_label(&l), (v / 60).max(0) as u64)).collect();
+        vertical_bars(f, top[1], " Focused minutes ", &time, theme::accent());
+    }
     draw_donut(f, top[2], app);
 
     let bottom = Layout::default().direction(Direction::Horizontal)
@@ -962,7 +1102,7 @@ fn modal_parts(modal: &Modal) -> (String, Vec<Line<'static>>, &'static str, &'st
         Modal::Help => ("Help".into(), vec![
             Line::from("Views: Tab / Shift+Tab cycle · F1 Dashboard · F2 Board · Esc back from Detail"),
             Line::from("Mouse: click tabs, range buttons, cards, [ ], [edit], [del]"),
-            Line::from("Dashboard: 1-5 range, ←/→ (h/l) range, r refresh, Enter → Board"),
+            Line::from("Dashboard: h/l/1-5 range, ↑/↓ scroll, [ ] pane, Enter → Board"),
             Line::from("Board: ←/→ (h/l) column, ↑/↓ (j/k) topic, Enter open, a add, e edit, d delete"),
             Line::from("Detail: ←/→ switch pane · ↑/↓ move item · Enter subtopic → tasks"),
             Line::from("Detail: a add task (or subtopic if none) · s subtopic · Space done · e/d edit/delete"),

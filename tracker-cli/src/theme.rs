@@ -7,6 +7,7 @@ pub fn panel() -> Color { Color::Rgb(18, 22, 30) }
 pub fn panel_alt() -> Color { Color::Rgb(28, 34, 46) }
 pub fn border() -> Color { Color::Rgb(55, 70, 95) }
 pub fn border_soft() -> Color { Color::Rgb(40, 52, 72) }
+pub fn track() -> Color { Color::Rgb(76, 86, 104) }
 pub fn text() -> Color { Color::Rgb(230, 235, 245) }
 pub fn muted() -> Color { Color::Rgb(145, 156, 178) }
 pub fn accent() -> Color { Color::Rgb(110, 170, 255) }

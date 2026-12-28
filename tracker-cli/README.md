@@ -20,7 +20,9 @@ Text fields show a visible cursor while editing.
 
 - Views: top bar only (`Tab` / `Shift+Tab` cycle, `F1` Dashboard, `F2` Board, `Esc` Detail → Board)
 - Mouse: click tabs, range buttons, dashboard category panes, topic cards, subtopics, `[ ]`, `[edit]`, `[del]`, modal buttons
-- Dashboard: `1-5` range, `←/→` or `h/l` change range, `r` refresh, `Enter` → Board
+- Dashboard: `h/l` or `1-5` change range (Daily → Weekly → Monthly → Yearly → Custom), `r` refresh, `Enter` → Board
+- Dashboard daily charts: Completions shows two overlapped bars (gray = tasks due today, green = completed, then the same as a percentage); Focused minutes is a donut filling toward a 120-minute daily goal
+- Category share donut counts tasks by completion date inside the selected range
 - Dashboard category boxes: `[` / `]` cycle focus across the 6 Today/Overdue panes, `↑/↓` or `j/k` scroll, `PgUp/PgDn` page, `Home/End` jump; click or mouse-wheel over a pane to focus and scroll it
 - Board: `←/→` or `h/l` column, `↑/↓` or `j/k` topic, `Home/End`, `Enter` open, `a` add topic, `e` edit, `d` delete
 - Detail: `←/→` or `h/l` switch pane (Subtopics ↔ Tasks), `↑/↓` or `j/k` move in focused pane, `Home/End`

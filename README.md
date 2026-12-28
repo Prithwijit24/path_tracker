@@ -13,7 +13,7 @@ First build compiles bundled DuckDB and can take a few minutes (DuckDB is built 
 
 ## Features
 
-- Dashboard (first page): Daily / Weekly / Monthly / Yearly / Custom range, two rows of bordered KPI cards (focus, done %, tasks, streak, overdue, today, avg/day, done, pending, active days), colored charts with numeric labels, and three category boxes (Theoretical / Technical / Soft Skills) each showing a scrollable Today tree (topic -> subtopic -> task) with its scrollable Overdue list on the right
+- Dashboard (first page): Daily / Weekly / Monthly / Yearly / Custom range (`h/l` or `1-5`), two rows of bordered KPI cards (focus, done %, tasks, streak, overdue, today, avg/day, done, pending, active days), colored charts with numeric labels (daily view shows overlapped due/completed task bars and a growing focused-minutes donut; category share counts completions in range), and three category boxes (Theoretical / Technical / Soft Skills) each showing a scrollable Today tree (topic -> subtopic -> task) with its scrollable Overdue list on the right
 - Board: 3 segments — Theoretical / Technical / Soft Skills; arrow-key topic navigation, add/edit/delete, open detail
 - Detail: subtopics + daywise tasks, `←/→` pane focus and `↑/↓` navigation across subtopics and tasks
 - Modals always show a visible text cursor in the active topic/subtopic/task field

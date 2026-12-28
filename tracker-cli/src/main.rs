@@ -406,6 +406,116 @@ mod tests {
     }
 
     #[test]
+    fn category_share_counts_completions_in_selected_range() {
+        let db = temp_db();
+        let repo = Repo::new(&db.con);
+        let today = Local::now().date_naive();
+        let theory = repo.create_topic("theoretical", "Theory", "").unwrap();
+        let ts = repo.create_subtopic(&theory, "Core", "").unwrap();
+        let t = repo.create_task(&ts, "Today done", today, "").unwrap();
+        repo.set_task_completed(&t, true).unwrap();
+        let tech = repo.create_topic("technical", "Rust", "").unwrap();
+        let rs = repo.create_subtopic(&tech, "Core", "").unwrap();
+        for days in [3, 2] {
+            let late = repo.create_task(&rs, "Late but done today", today - chrono::Duration::days(days), "").unwrap();
+            repo.set_task_completed(&late, true).unwrap();
+        }
+        let soft = repo.create_topic("soft_skills", "Comms", "").unwrap();
+        let ss = repo.create_subtopic(&soft, "Core", "").unwrap();
+        repo.create_task(&ss, "Still pending", today, "").unwrap();
+
+        let (s, e) = range_bounds("daily", None, None, today).unwrap();
+        let stats = repo.dashboard_stats(s, e).unwrap();
+        let completions = |cat: &str| stats.category_stats.iter()
+            .find(|c| c.category == cat).unwrap().completions;
+        assert_eq!(completions("theoretical"), 1);
+        assert_eq!(completions("technical"), 2,
+            "tasks completed today must count in today's category share even if due earlier");
+        assert_eq!(completions("soft_skills"), 0);
+        assert_eq!(stats.completed_scheduled, 1, "only tasks due today count as scheduled done");
+
+        let mut app = App::new(&db).unwrap();
+        app.handle_key(&db, crossterm::event::KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE));
+        let (text, _) = render(&mut app, 100, 30);
+        assert!(text.contains("Tech2") && text.contains("Soft0"),
+            "category share legend must show completion counts in range:\n{text}");
+    }
+
+    #[test]
+    fn dashboard_h_and_l_cycle_time_ranges() {
+        let db = temp_db();
+        let mut app = App::new(&db).unwrap();
+        let key = |code: KeyCode| crossterm::event::KeyEvent::new(code, KeyModifiers::NONE);
+        app.handle_key(&db, key(KeyCode::Char('1')));
+        assert_eq!(app.range, app::RangeKind::Daily);
+        let (text, _) = render(&mut app, 100, 30);
+        assert!(text.contains("h/l") && text.contains("range · r refresh"),
+            "dashboard shortcuts should advertise h/l range navigation:\n{text}");
+        app.handle_key(&db, key(KeyCode::Char('l')));
+        assert_eq!(app.range, app::RangeKind::Weekly);
+        app.handle_key(&db, key(KeyCode::Char('l')));
+        assert_eq!(app.range, app::RangeKind::Monthly);
+        app.handle_key(&db, key(KeyCode::Char('h')));
+        assert_eq!(app.range, app::RangeKind::Weekly);
+        app.handle_key(&db, key(KeyCode::Char('h')));
+        assert_eq!(app.range, app::RangeKind::Daily);
+    }
+
+    #[test]
+    fn daily_charts_overlap_completion_bars_and_show_focus_donut() {
+        let db = temp_db();
+        let repo = Repo::new(&db.con);
+        let today = Local::now().date_naive();
+        let tid = repo.create_topic("theoretical", "Algorithms", "").unwrap();
+        let sid = repo.create_subtopic(&tid, "Sorting", "").unwrap();
+        let done = repo.create_task(&sid, "Merge sort", today, "").unwrap();
+        repo.set_task_completed(&done, true).unwrap();
+        repo.create_task(&sid, "Quick sort", today, "").unwrap();
+        repo.add_usage(today, 3600).unwrap();
+
+        let mut app = App::new(&db).unwrap();
+        app.handle_key(&db, crossterm::event::KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE));
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        let mut hits = Hitboxes::default();
+        terminal.draw(|f| ui::draw(f, &mut app, &mut hits)).unwrap();
+        let buf = terminal.backend().buffer().clone();
+        let text: String = (0..30).map(|y| (0..100).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>().join("\n");
+        let lines: Vec<&str> = text.lines().collect();
+        let comp_row = lines.iter().position(|l| l.contains("┌ Completions"))
+            .unwrap_or_else(|| panic!("Completions panel missing in daily view:\n{text}"));
+        let labels_row = lines.get(comp_row + 1).unwrap_or(&"");
+        assert!(labels_row.contains("1/2") && labels_row.contains("50%"),
+            "daily completion bars should show completed/total and percentage: {labels_row:?}\n{text}");
+        assert!(lines.iter().skip(comp_row + 1).take(6)
+                .any(|l| l.contains("Due today") && l.contains("Percent")),
+            "daily completion bars should be labelled Due today / Percent:\n{text}");
+        assert!(text.contains("60m / 120m · 50%"),
+            "daily focused-minutes donut should show minutes, goal and percent:\n{text}");
+
+        // Both daily bars draw the gray track and the green fill in the same columns.
+        let track = crate::theme::track();
+        let good = crate::theme::good();
+        let mut overlapped_cols = 0;
+        for x in 0..100 {
+            let has_track = (0..30).any(|y| buf[(x, y)].symbol() == "█" && buf[(x, y)].fg == track);
+            let has_good = (0..30).any(|y| buf[(x, y)].symbol() == "█" && buf[(x, y)].fg == good);
+            if has_track && has_good { overlapped_cols += 1; }
+        }
+        assert!(overlapped_cols >= 2,
+            "gray task bar and green completed bar must overlap in the same columns");
+
+        // The focused-minutes gauge draws a filled braille arc (50% of the ring).
+        let accent = crate::theme::accent();
+        let has_focus_arc = (0..30).any(|y| (0..100).any(|x| {
+            let cell = &buf[(x, y)];
+            cell.fg == accent && cell.symbol().chars().next()
+                .map(|ch| ('\u{2800}'..='\u{28ff}').contains(&ch)).unwrap_or(false)
+        }));
+        assert!(has_focus_arc, "focused-minutes panel must render a filled donut arc:\n{text}");
+    }
+
+    #[test]
     fn category_share_centres_pie_and_puts_legend_on_top() {
         let db = temp_db();
         let repo = Repo::new(&db.con);
@@ -645,6 +755,10 @@ mod visual_dump {
         let mut app = App::new(&db).unwrap();
         std::fs::create_dir_all("/tmp/opencode").unwrap();
         for (name, w, h) in [("tui_dashboard", 100, 30), ("tui_dashboard_small", 80, 24)] {
+            std::fs::write(format!("/tmp/opencode/{name}.txt"), frame(&mut app, w, h)).unwrap();
+        }
+        app.handle_key(&db, crossterm::event::KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE));
+        for (name, w, h) in [("tui_dashboard_daily", 100, 30), ("tui_dashboard_daily_small", 80, 24)] {
             std::fs::write(format!("/tmp/opencode/{name}.txt"), frame(&mut app, w, h)).unwrap();
         }
         app.handle_key(&db, crossterm::event::KeyEvent::new(KeyCode::F(2), KeyModifiers::NONE));
