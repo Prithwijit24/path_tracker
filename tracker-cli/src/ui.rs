@@ -80,7 +80,13 @@ fn draw_blur_overlay(f: &mut Frame) {
 
 fn draw_sidebar(f: &mut Frame, app: &App, hits: &mut Hitboxes, area: Rect) {
     let clock_h = if area.height >= 28 { 14 } else { 11 };
-    let books_h = if area.height >= 34 { 8 } else if area.height >= 28 { 6 } else { 4 };
+    // Match the dashboard's bottom category row height, but keep the
+    // shortcuts panel at least 5 rows tall.
+    let main_h = area.height.saturating_sub(6); // tabs (3) + status (3)
+    let kpi_h = if main_h < 26 { 3 } else { 11 };
+    let bottom_h = charts_bottom_h(main_h.saturating_sub(1 + kpi_h));
+    let max_books = area.height.saturating_sub(1 + clock_h + 3 + 5);
+    let books_h = bottom_h.min(max_books).max(4);
     let rows = Layout::default().direction(Direction::Vertical)
         .constraints([
             Constraint::Length(1),       // title
@@ -136,16 +142,25 @@ fn draw_books(f: &mut Frame, app: &App, hits: &mut Hitboxes, area: Rect) {
     if inner.height < 2 { return; }
     let list = Rect { x: inner.x, y: inner.y + 1, width: inner.width, height: inner.height - 1 };
     hits.book_list = list;
+    if app.books.is_empty() {
+        f.render_widget(Paragraph::new(Span::styled(" no books yet", Style::default().fg(theme::muted()))).style(theme::surface()), list);
+        return;
+    }
     let visible = list.height as usize;
     let start = app.book_scroll.min(app.books.len().saturating_sub(visible));
-    let lines: Vec<Line<'static>> = if app.books.is_empty() {
-        vec![Line::from(Span::styled(" no books yet", Style::default().fg(theme::muted())))]
-    } else {
-        app.books.iter().skip(start).take(visible)
-            .map(|b| Line::from(Span::styled(format!(" • {b}"), Style::default().fg(theme::text()))))
-            .collect()
-    };
-    f.render_widget(Paragraph::new(lines).style(theme::surface()), list);
+    for (i, b) in app.books.iter().skip(start).take(visible).enumerate() {
+        let row = Rect { x: list.x, y: list.y + i as u16, width: list.width, height: 1 };
+        let cols = Layout::default().direction(Direction::Horizontal)
+            .constraints([Constraint::Min(5), Constraint::Length(7), Constraint::Length(6)])
+            .split(row);
+        let title_w = cols[0].width as usize;
+        let label = format!(" • {}", clip_text(&b.title, title_w.saturating_sub(3)));
+        f.render_widget(Paragraph::new(Span::styled(label, Style::default().fg(theme::text()))).style(theme::surface()), cols[0]);
+        hits.book_edit.push((cols[1], b.id.clone()));
+        hits.book_del.push((cols[2], b.id.clone()));
+        f.render_widget(Paragraph::new(Span::styled(" [edit]", Style::default().fg(theme::accent()))).style(theme::surface()), cols[1]);
+        f.render_widget(Paragraph::new(Span::styled(" [del]", Style::default().fg(theme::bad()))).style(theme::surface()), cols[2]);
+    }
 }
 
 fn shortcut(k: &'static str, d: &'static str) -> Line<'static> {
@@ -1297,36 +1312,7 @@ fn draw_category_box(
 }
 
 fn draw_charts(f: &mut Frame, app: &mut App, hits: &mut Hitboxes, area: Rect) {
-    // The completions panel needs 10 rows for its two sub-headings plus three
-    // bars in each half; keep enough rows below for the category Today/Overdue
-    // panes when the terminal is tall enough.
-    let base_top = if area.height >= 18 {
-        10
-    } else if area.height >= 15 {
-        9
-    } else if area.height >= 12 {
-        7
-    } else if area.height > 2 {
-        (area.height / 2 + 1).min(area.height.saturating_sub(2).max(1))
-    } else {
-        area.height
-    };
-    // The row after the KPI tiles is 1.5x taller, while the category panes
-    // keep enough rows for the Today tree and the Overdue list.
-    let mut top_h = (base_top as f64 * 1.5).round() as u16;
-    let min_bottom = if area.height >= 24 {
-        10
-    } else if area.height >= 10 {
-        6
-    } else if area.height >= 8 {
-        4
-    } else {
-        2
-    };
-    let max_top = area.height.saturating_sub(1).saturating_sub(min_bottom);
-    if area.height > min_bottom {
-        top_h = top_h.min(max_top);
-    }
+    let top_h = charts_top_h(area.height);
     let rows = Layout::default().direction(Direction::Vertical)
         .constraints([Constraint::Length(top_h), Constraint::Length(1), Constraint::Min(1)]).split(area);
 
@@ -1356,6 +1342,44 @@ fn draw_charts(f: &mut Frame, app: &mut App, hits: &mut Hitboxes, area: Rect) {
         draw_category_box(f, app, hits, bottom[i], i, cat, focus_cat, focus_pane);
     }
 
+}
+
+// Height of the charts row. The completions panel needs 10 rows for its two
+// sub-headings plus three bars in each half; keep enough rows below for the
+// category Today/Overdue panes when the terminal is tall enough. The row after
+// the KPI tiles is 1.5x taller than its base size.
+fn charts_top_h(area_h: u16) -> u16 {
+    let base_top = if area_h >= 18 {
+        10
+    } else if area_h >= 15 {
+        9
+    } else if area_h >= 12 {
+        7
+    } else if area_h > 2 {
+        (area_h / 2 + 1).min(area_h.saturating_sub(2).max(1))
+    } else {
+        area_h
+    };
+    let mut top_h = (base_top as f64 * 1.5).round() as u16;
+    let min_bottom = if area_h >= 24 {
+        10
+    } else if area_h >= 10 {
+        6
+    } else if area_h >= 8 {
+        4
+    } else {
+        2
+    };
+    let max_top = area_h.saturating_sub(1).saturating_sub(min_bottom);
+    if area_h > min_bottom {
+        top_h = top_h.min(max_top);
+    }
+    top_h
+}
+
+// Height of the bottom category row (Today/Overdue panes) under the charts.
+fn charts_bottom_h(area_h: u16) -> u16 {
+    area_h.saturating_sub(1).saturating_sub(charts_top_h(area_h))
 }
 
 fn short_label(label: &str) -> String {
@@ -1585,7 +1609,7 @@ fn modal_parts(modal: &Modal) -> (String, Vec<Line<'static>>, &'static str, &'st
             Line::from("Mouse: click tabs, range buttons, cards, [ ], [edit], [del]"),
             Line::from("Dashboard: h/l/1-5 range, ←/→ box, [ ] pane, ↑/↓ scroll, g blur, Enter → Board"),
             Line::from("Board: ←/→ (h/l) column, ↑/↓ (j/k) topic, Enter open, a add, e edit, d delete"),
-            Line::from("Books: a add book (Dashboard), wheel to scroll the Books list"),
+            Line::from("Books: a add book (Dashboard), click [edit]/[del] on a book, wheel to scroll"),
             Line::from("Detail: ←/→ switch pane · ↑/↓ move item · Enter subtopic → tasks"),
             Line::from("Detail: a add task (or subtopic if none) · s subtopic · Space done · e/d edit/delete"),
             Line::from("Global: p pause clock, b backup, ? help, Esc back/cancel, q quit"),
@@ -1597,6 +1621,9 @@ fn modal_parts(modal: &Modal) -> (String, Vec<Line<'static>>, &'static str, &'st
             "Yes (y)", "No (n)",
         ),
         Modal::AddBook { title } => ("Add book".into(), vec![
+            Line::from(field_line("Title", title, true)),
+        ], "Save", "Cancel"),
+        Modal::EditBook { title, .. } => ("Edit book".into(), vec![
             Line::from(field_line("Title", title, true)),
         ], "Save", "Cancel"),
         Modal::CustomRange { start, end, field } => ("Custom range".into(), vec![
@@ -1646,7 +1673,7 @@ fn field_line(label: &'static str, value: &str, active: bool) -> Line<'static> {
 
 fn active_modal_field(modal: &Modal) -> Option<usize> {
     match modal {
-        Modal::AddBook { .. } => Some(0),
+        Modal::AddBook { .. } | Modal::EditBook { .. } => Some(0),
         Modal::CustomRange { field, .. }
         | Modal::AddTopic { field, .. }
         | Modal::EditTopic { field, .. }

@@ -1,7 +1,9 @@
 use anyhow::{anyhow, bail, Result};
-use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime};
+use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime};
 use rusqlite::{params, Connection, OptionalExtension};
 use uuid::Uuid;
+
+use crate::clock::{ist_now_naive, ist_today};
 
 #[derive(Clone, Debug)]
 pub struct Topic {
@@ -21,6 +23,12 @@ pub struct Subtopic {
     pub description: String,
     pub task_total: i64,
     pub task_completed: i64,
+}
+
+#[derive(Clone, Debug)]
+pub struct Book {
+    pub id: String,
+    pub title: String,
 }
 
 #[derive(Clone, Debug)]
@@ -69,8 +77,8 @@ pub fn category_label(cat: &str) -> &str {
     match cat { "theoretical" => "Theoretical", "technical" => "Technical", "soft_skills" => "Soft Skills", _ => cat }
 }
 
-fn now_str() -> String { Local::now().naive_local().format("%Y-%m-%d %H:%M:%S").to_string() }
-fn today() -> NaiveDate { Local::now().date_naive() }
+fn now_str() -> String { ist_now_naive().format("%Y-%m-%d %H:%M:%S").to_string() }
+fn today() -> NaiveDate { ist_today() }
 fn clean_title(s: &str) -> Result<String> {
     let t = s.trim().to_string();
     if t.is_empty() { bail!("Title cannot be empty."); }
@@ -175,12 +183,20 @@ impl<'a> Repo<'a> {
             params![id, clean_title(title)?, now_str()])?;
         Ok(id)
     }
-    pub fn list_books(&self) -> Result<Vec<String>> {
-        let mut stmt = self.con.prepare("SELECT title FROM books ORDER BY created_at, title")?;
-        let rows = stmt.query_map([], |r| r.get(0))?;
+    pub fn list_books(&self) -> Result<Vec<Book>> {
+        let mut stmt = self.con.prepare("SELECT id, title FROM books ORDER BY created_at, title")?;
+        let rows = stmt.query_map([], |r| Ok(Book { id: r.get(0)?, title: r.get(1)? }))?;
         let mut out = Vec::new();
         for r in rows { out.push(r?); }
         Ok(out)
+    }
+    pub fn update_book(&self, id: &str, title: &str) -> Result<()> {
+        self.con.execute("UPDATE books SET title=? WHERE id=?", params![clean_title(title)?, id])?;
+        Ok(())
+    }
+    pub fn delete_book(&self, id: &str) -> Result<()> {
+        self.con.execute("DELETE FROM books WHERE id=?", [id])?;
+        Ok(())
     }
 
     // ---------- subtopics ----------
@@ -221,7 +237,7 @@ impl<'a> Repo<'a> {
         let date_s: String = r.get(4)?;
         Ok(Task {
             id:r.get(0)?, subtopic_id:r.get(1)?, title:r.get(2)?, notes:r.get(3)?,
-            task_date: NaiveDate::parse_from_str(&date_s, "%Y-%m-%d").unwrap_or_else(|_| Local::now().date_naive()),
+            task_date: NaiveDate::parse_from_str(&date_s, "%Y-%m-%d").unwrap_or_else(|_| ist_today()),
             status:r.get(5)?,
             subtopic_title:r.get(7)?, topic_id:r.get(8)?, topic_title:r.get(9)?, category:r.get(10)?,
         })
@@ -278,7 +294,7 @@ impl<'a> Repo<'a> {
     }
     pub fn start_session(&self) -> Result<String> {
         let id = Uuid::new_v4().to_string();
-        let now = Local::now().naive_local();
+        let now = ist_now_naive();
         self.con.execute("INSERT INTO usage_sessions VALUES (?,?,?,NULL,0)",
             params![id, now.date().format("%Y-%m-%d").to_string(), now.format("%Y-%m-%d %H:%M:%S").to_string()])?;
         Ok(id)
@@ -293,7 +309,7 @@ impl<'a> Repo<'a> {
         let mut n = 0i64;
         for row in rows {
             let (id, started_s, seconds) = row?;
-            let started = parse_dt(&started_s).unwrap_or_else(|_| Local::now().naive_local());
+            let started = parse_dt(&started_s).unwrap_or_else(|_| ist_now_naive());
             let end = started + Duration::seconds(seconds.max(0));
             self.con.execute("UPDATE usage_sessions SET ended_at=? WHERE id=? AND ended_at IS NULL", params![end.format("%Y-%m-%d %H:%M:%S").to_string(), id])?;
             n += 1;

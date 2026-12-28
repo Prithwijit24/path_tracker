@@ -1,6 +1,6 @@
 //! Elapsed-time tracking (pure, testable) + proper analog clock rendering.
 
-use chrono::{Local, NaiveDate, NaiveDateTime};
+use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, Timelike, Utc};
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -10,6 +10,20 @@ use ratatui::{Frame, symbols};
 use std::collections::BTreeMap;
 
 use crate::theme;
+
+/// Indian Standard Time (UTC+05:30), independent of the system timezone.
+pub fn ist_offset() -> FixedOffset {
+    FixedOffset::east_opt(5 * 3600 + 30 * 60).expect("valid IST offset")
+}
+pub fn ist_now() -> DateTime<FixedOffset> {
+    Utc::now().with_timezone(&ist_offset())
+}
+pub fn ist_today() -> NaiveDate {
+    ist_now().date_naive()
+}
+pub fn ist_now_naive() -> NaiveDateTime {
+    ist_now().naive_local()
+}
 
 #[derive(Clone, Debug)]
 pub struct UsageTracker {
@@ -23,7 +37,7 @@ pub struct UsageTracker {
 
 impl UsageTracker {
     pub fn new(today_seconds: i64) -> Self {
-        let now = Local::now().naive_local();
+        let now = ist_now_naive();
         Self {
             paused: false,
             last: now,
@@ -36,14 +50,17 @@ impl UsageTracker {
 
     /// Advance the timer. Returns true when displayed time changed (needs redraw).
     pub fn tick(&mut self, now: NaiveDateTime) -> bool {
+        // The clock face shows IST wall time, so redraw whenever the second changes,
+        // even while the focus timer is paused.
+        let wall_changed = now != self.last;
         if self.paused {
             self.last = now;
-            return false;
+            return wall_changed;
         }
         let mut delta = (now - self.last).num_seconds();
         if delta <= 0 {
             self.last = now;
-            return false;
+            return wall_changed;
         }
         let mut cursor = self.last;
         while delta > 0 {
@@ -60,12 +77,12 @@ impl UsageTracker {
         true
     }
 
-    pub fn pause(&mut self) { self.paused = true; self.last = Local::now().naive_local(); }
-    pub fn resume(&mut self) { self.paused = false; self.last = Local::now().naive_local(); }
+    pub fn pause(&mut self) { self.paused = true; self.last = ist_now_naive(); }
+    pub fn resume(&mut self) { self.paused = false; self.last = ist_now_naive(); }
     pub fn toggle_pause(&mut self) { if self.paused { self.resume(); } else { self.pause(); } }
 
     pub fn display_seconds_today(&self) -> i64 {
-        let today = Local::now().date_naive();
+        let today = ist_today();
         let base = if today == self.launch_day { self.base_today } else { 0 };
         base + self.pending.get(&today).copied().unwrap_or(0)
     }
@@ -75,7 +92,7 @@ impl UsageTracker {
             .map(|(d, s)| (*d, *s))
             .filter(|(_, s)| *s > 0)
             .collect();
-        let today = Local::now().date_naive();
+        let today = ist_today();
         if let Some(secs) = self.pending.remove(&today) {
             if self.launch_day == today { self.base_today += secs; }
             else { self.launch_day = today; self.base_today = secs; }
@@ -94,15 +111,18 @@ pub fn format_hms(total: i64) -> String {
     format!("{:02}:{:02}:{:02}", total / 3600, (total % 3600) / 60, total % 60)
 }
 
-/// Draw a round analog clock with hour labels, 12 ticks, thick hour/minute
-/// hands and a sweeping second hand using ratatui's Braille Canvas.
+/// Draw a round analog clock showing current IST time with hour labels, 12 ticks,
+/// thick hour/minute hands and a sweeping second hand using ratatui's Braille
+/// Canvas. The text rows below show the focus timer totals.
 pub fn draw_clock(f: &mut Frame, area: Rect, tracker: &UsageTracker) {
     let total = tracker.display_seconds_today();
+    let now = ist_now();
+    let clock_secs = now.hour() as i64 * 3600 + now.minute() as i64 * 60 + now.second() as i64;
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(Style::default().fg(theme::border()))
         .style(theme::surface())
-        .title(Span::styled(" Focus Clock ", Style::default().fg(theme::muted())));
+        .title(Span::styled(" Focus Clock · IST ", Style::default().fg(theme::muted())));
     f.render_widget(block.clone(), area);
     let inner = block.inner(area);
     let rows = Layout::default()
@@ -137,9 +157,9 @@ pub fn draw_clock(f: &mut Frame, area: Rect, tracker: &UsageTracker) {
                     let (x2, y2) = pt(deg, 0.98);
                     ctx.draw(&CanvasLine { x1, y1, x2, y2, color: if major { theme::accent() } else { theme::muted() } });
                 }
-                let sec = (total % 60) as f64;
-                let min = ((total / 60) % 60) as f64 + sec / 60.0;
-                let hour = ((total / 3600) % 12) as f64 + min / 60.0;
+                let sec = (clock_secs % 60) as f64;
+                let min = ((clock_secs / 60) % 60) as f64 + sec / 60.0;
+                let hour = ((clock_secs / 3600) % 12) as f64 + min / 60.0;
                 let mut hand = |deg: f64, frac: f64, color: Color, thick: bool| {
                     let offsets: &[f64] = if thick { &[-1.2, 0.0, 1.2] } else { &[0.0] };
                     for &off in offsets {
@@ -163,8 +183,8 @@ pub fn draw_clock(f: &mut Frame, area: Rect, tracker: &UsageTracker) {
 
     let state = if tracker.paused { "PAUSED" } else { "running" };
     f.render_widget(Paragraph::new(Line::from(vec![
-        Span::styled(format!("{} ", format_hms(total)), Style::default().fg(theme::text()).add_modifier(Modifier::BOLD)),
-        Span::styled(state, Style::default().fg(if tracker.paused { theme::warn() } else { theme::good() })),
+        Span::styled(format!("{} IST ", format_hms(clock_secs)), Style::default().fg(theme::text()).add_modifier(Modifier::BOLD)),
+        Span::styled(format!("· {state}"), Style::default().fg(if tracker.paused { theme::warn() } else { theme::good() })),
     ])).alignment(Alignment::Center), rows[1]);
     f.render_widget(Paragraph::new(Line::from(Span::styled(format!("today  {}", format_hms(total)), Style::default().fg(theme::muted()))))
         .alignment(Alignment::Center), rows[2]);

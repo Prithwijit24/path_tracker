@@ -1,7 +1,8 @@
 use anyhow::{Context, Result};
-use chrono::Local;
 use rusqlite::Connection;
 use std::fs;
+
+use crate::clock::ist_now;
 use std::path::{Path, PathBuf};
 
 pub const SCHEMA_VERSION: i32 = 2;
@@ -40,7 +41,7 @@ impl Database {
 
     pub fn backup(&self) -> Result<PathBuf> {
         fs::create_dir_all(&self.backups_dir)?;
-        let stamp = Local::now().format("%Y%m%d-%H%M%S").to_string();
+        let stamp = ist_now().format("%Y%m%d-%H%M%S").to_string();
         let name = format!(
             "{}-{}.sqlite",
             self.path.file_stem().and_then(|s| s.to_str()).unwrap_or("path_tracker"),
@@ -55,7 +56,7 @@ impl Database {
     }
 
     pub fn backup_if_needed_today(&self) -> Result<Option<PathBuf>> {
-        let today = Local::now().format("%Y%m%d").to_string();
+        let today = ist_now().format("%Y%m%d").to_string();
         if self.backups_dir.exists() {
             for entry in fs::read_dir(&self.backups_dir)? {
                 let entry = entry?;
@@ -133,7 +134,7 @@ fn migrate(con: &Connection) -> Result<()> {
 }
 
 fn recover(path: &Path, backups_dir: &Path, err: &anyhow::Error) -> Result<(Connection, String)> {
-    let stamp = Local::now().format("%Y%m%d-%H%M%S").to_string();
+    let stamp = ist_now().format("%Y%m%d-%H%M%S").to_string();
     if path.exists() {
         let broken = path.with_file_name(format!(
             "{}.corrupt-{}",

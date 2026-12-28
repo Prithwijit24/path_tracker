@@ -97,7 +97,6 @@ fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Local;
     use crossterm::event::{KeyCode, KeyModifiers};
     use ratatui::backend::TestBackend;
     use repo::{range_bounds, Repo};
@@ -173,7 +172,7 @@ mod tests {
         repo.create_topic("technical", "Go", "").unwrap();
         let s1 = repo.create_subtopic(&rust, "Ownership", "").unwrap();
         let s2 = repo.create_subtopic(&rust, "Lifetimes", "").unwrap();
-        let today = Local::now().date_naive();
+        let today = clock::ist_today();
         repo.create_task(&s1, "A", today, "").unwrap();
         repo.create_task(&s1, "B", today, "").unwrap();
         repo.create_task(&s2, "C", today, "").unwrap();
@@ -223,7 +222,7 @@ mod tests {
     fn dashboard_kpi_grid_has_two_rows_and_extra_metrics() {
         let db = temp_db();
         let repo = Repo::new(&db.con);
-        let today = Local::now().date_naive();
+        let today = clock::ist_today();
         let theory = repo.create_topic("theoretical", "Math", "").unwrap();
         let th_s = repo.create_subtopic(&theory, "Algebra", "").unwrap();
         let t1 = repo.create_task(&th_s, "Read", today, "").unwrap();
@@ -280,7 +279,7 @@ mod tests {
     fn dashboard_splits_categories_with_today_tree_and_overdue_side_by_side() {
         let db = temp_db();
         let repo = Repo::new(&db.con);
-        let today = Local::now().date_naive();
+        let today = clock::ist_today();
         let algos = repo.create_topic("theoretical", "Algorithms", "").unwrap();
         let sorting = repo.create_subtopic(&algos, "Sorting", "").unwrap();
         let task = repo.create_task(&sorting, "Merge sort", today, "").unwrap();
@@ -366,7 +365,7 @@ mod tests {
     fn dashboard_category_panes_scroll_by_keyboard_and_mouse() {
         let db = temp_db();
         let repo = Repo::new(&db.con);
-        let today = Local::now().date_naive();
+        let today = clock::ist_today();
         let tid = repo.create_topic("theoretical", "Algorithms", "").unwrap();
         let sid = repo.create_subtopic(&tid, "Sorting", "").unwrap();
         for i in 1..=15 {
@@ -462,7 +461,7 @@ mod tests {
     fn category_share_counts_open_topics_with_raw_numbers() {
         let db = temp_db();
         let repo = Repo::new(&db.con);
-        let today = Local::now().date_naive();
+        let today = clock::ist_today();
         // 1 open Theoretical topic (with both an open and a completed task).
         let theory = repo.create_topic("theoretical", "Theory", "").unwrap();
         let ts = repo.create_subtopic(&theory, "Core", "").unwrap();
@@ -534,7 +533,7 @@ mod tests {
     fn daily_charts_split_topics_tasks_and_show_24h_focus_hours() {
         let db = temp_db();
         let repo = Repo::new(&db.con);
-        let today = Local::now().date_naive();
+        let today = clock::ist_today();
         // Theory: 2 topics (one complete, one incomplete) and 2/3 tasks done.
         let theory = repo.create_topic("theoretical", "Algorithms", "").unwrap();
         let ts = repo.create_subtopic(&theory, "Sorting", "").unwrap();
@@ -638,7 +637,7 @@ mod tests {
     fn category_share_centres_pie_and_puts_legend_on_top() {
         let db = temp_db();
         let repo = Repo::new(&db.con);
-        let today = Local::now().date_naive();
+        let today = clock::ist_today();
         for (cat, title) in [("theoretical", "Theory"), ("technical", "Rust"), ("soft_skills", "Comms")] {
             let tid = repo.create_topic(cat, title, "").unwrap();
             let sid = repo.create_subtopic(&tid, "Core", "").unwrap();
@@ -738,7 +737,7 @@ mod tests {
         let repo = Repo::new(&db.con);
         let tid = repo.create_topic("technical", "Rust", "systems").unwrap();
         let sid = repo.create_subtopic(&tid, "Ownership", "").unwrap();
-        let today = Local::now().date_naive();
+        let today = clock::ist_today();
         repo.create_task(&sid, "Read book", today, "").unwrap();
         let mut app = App::new(&db).unwrap();
         app.open_detail(&db, tid.clone());
@@ -758,7 +757,7 @@ mod tests {
     fn dashboard_aggregates_match_and_bucket_long_ranges() {
         let db = temp_db();
         let repo = Repo::new(&db.con);
-        let today = Local::now().date_naive();
+        let today = clock::ist_today();
         let tid = repo.create_topic("theoretical", "Algorithms", "").unwrap();
         let sid = repo.create_subtopic(&tid, "Sorting", "").unwrap();
         let t = repo.create_task(&sid, "Merge sort", today, "").unwrap();
@@ -785,7 +784,7 @@ mod tests {
         use std::time::Instant;
         let db = temp_db();
         let repo = Repo::new(&db.con);
-        let today = Local::now().date_naive();
+        let today = clock::ist_today();
         for i in 0..12 {
             let cat = ["theoretical", "technical", "soft_skills"][i % 3];
             let tid = repo.create_topic(cat, &format!("Topic {i}"), "").unwrap();
@@ -877,7 +876,7 @@ mod visual_dump {
         let dir = std::env::temp_dir().join(format!("pt_visual_{}", uuid::Uuid::new_v4()));
         let db = Database::open(dir.join("test.sqlite")).unwrap();
         let repo = Repo::new(&db.con);
-        let today = chrono::Local::now().date_naive();
+        let today = clock::ist_today();
         for (cat, title) in [("theoretical", "Operating Systems"), ("technical", "Rust Systems"), ("soft_skills", "Communication")] {
             let tid = repo.create_topic(cat, title, "").unwrap();
             let sid = repo.create_subtopic(&tid, "Core concepts", "").unwrap();

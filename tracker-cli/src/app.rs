@@ -1,12 +1,12 @@
 use anyhow::Result;
-use chrono::{Local, NaiveDate};
+use chrono::NaiveDate;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
 use std::time::{Duration, Instant};
 
-use crate::clock::UsageTracker;
+use crate::clock::{ist_now_naive, ist_today, UsageTracker};
 use crate::db::Database;
-use crate::repo::{range_bounds, DashboardStats, Repo, Subtopic, Task, Topic, CATEGORIES};
+use crate::repo::{range_bounds, Book, DashboardStats, Repo, Subtopic, Task, Topic, CATEGORIES};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum DetailFocus { Subtopics, Tasks }
@@ -48,6 +48,7 @@ pub enum Modal {
     EditTask { id: String, title: String, date: String, notes: String, field: usize },
     ConfirmDelete { kind: String, id: String, label: String, detail: String },
     AddBook { title: String },
+    EditBook { id: String, title: String },
     CustomRange { start: String, end: String, field: usize },
     Help,
     Info { title: String, body: String },
@@ -76,6 +77,8 @@ pub struct Hitboxes {
     pub blur_btn: Rect,
     pub book_add_btn: Rect,
     pub book_list: Rect,
+    pub book_edit: Vec<(Rect, String)>,
+    pub book_del: Vec<(Rect, String)>,
     pub modal_buttons: Vec<(Rect, ModalAction)>,
 }
 
@@ -89,7 +92,7 @@ pub struct App {
     pub custom_start: NaiveDate,
     pub custom_end: NaiveDate,
     pub topics: Vec<Topic>,
-    pub books: Vec<String>,
+    pub books: Vec<Book>,
     pub book_scroll: usize,
     pub sel_col: usize,
     pub sel_topic: [usize; 3],
@@ -121,7 +124,7 @@ pub struct App {
 impl App {
     pub fn new(db: &Database) -> Result<Self> {
         let repo = Repo::new(&db.con);
-        let today = Local::now().date_naive();
+        let today = ist_today();
         let base = repo.get_usage(today).unwrap_or(0);
         let session_id = repo.start_session().unwrap_or_else(|_| uuid::Uuid::new_v4().to_string());
         let mut app = Self {
@@ -195,7 +198,7 @@ impl App {
     }
 
     pub fn current_range(&self) -> (NaiveDate, NaiveDate) {
-        let today = Local::now().date_naive();
+        let today = ist_today();
         range_bounds(self.range.key(), Some(self.custom_start), Some(self.custom_end), today)
             .unwrap_or((today, today))
     }
@@ -219,7 +222,7 @@ impl App {
 
     /// Advance clock and periodic flush. Returns true if the screen needs a redraw.
     pub fn tick(&mut self, db: &Database) -> bool {
-        let changed = self.tracker.tick(Local::now().naive_local());
+        let changed = self.tracker.tick(ist_now_naive());
         if self.last_flush.elapsed() >= Duration::from_secs(15) {
             self.flush_clock(db);
         }
@@ -437,7 +440,7 @@ impl App {
         match key.code {
             KeyCode::Char('a') => {
                 if let Some(sub) = self.subtopics.get(self.sel_sub) {
-                    self.modal = Some(Modal::AddTask { subtopic_id: sub.id.clone(), title: String::new(), date: Local::now().date_naive().to_string(), notes: String::new(), field: 0 });
+                    self.modal = Some(Modal::AddTask { subtopic_id: sub.id.clone(), title: String::new(), date: ist_today().to_string(), notes: String::new(), field: 0 });
                 } else if let Some(t) = &self.detail_topic {
                     self.modal = Some(Modal::AddSubtopic { topic_id: t.id.clone(), title: String::new(), desc: String::new(), field: 0 });
                 }
@@ -585,6 +588,19 @@ impl App {
                 },
                 _ => self.modal = Some(Modal::AddBook { title }),
             },
+            Modal::EditBook { id, mut title } => match key.code {
+                KeyCode::Backspace => { title.pop(); self.modal = Some(Modal::EditBook { id, title }); }
+                KeyCode::Char(c) => { push_capped(&mut title, c, MAX_FIELD); self.modal = Some(Modal::EditBook { id, title }); }
+                KeyCode::Enter => match Repo::new(&db.con).update_book(&id, &title) {
+                    Ok(_) => {
+                        self.modal = None;
+                        self.refresh_books(db);
+                        self.status = "Book updated.".into();
+                    }
+                    Err(e) => { self.status = e.to_string(); self.modal = Some(Modal::EditBook { id, title }); }
+                },
+                _ => self.modal = Some(Modal::EditBook { id, title }),
+            },
             Modal::CustomRange { mut start, mut end, mut field } => match key.code {
                 KeyCode::Tab => { field = (field + 1) % 2; self.modal = Some(Modal::CustomRange { start, end, field }); }
                 KeyCode::Backspace => { if field == 0 { start.pop(); } else { end.pop(); } self.modal = Some(Modal::CustomRange { start, end, field }); }
@@ -688,6 +704,7 @@ impl App {
             "topic" => repo.delete_topic(id),
             "subtopic" => repo.delete_subtopic(id),
             "task" => repo.delete_task(id),
+            "book" => repo.delete_book(id),
             _ => Ok(()),
         };
         match res {
@@ -696,6 +713,7 @@ impl App {
                 self.status = format!("Deleted {kind} '{label}'.");
                 self.dashboard_dirty = true;
                 self.refresh_topics(db);
+                if kind == "book" { self.refresh_books(db); }
                 if self.page == Page::Detail { self.refresh_detail(db); }
             }
             Err(e) => { self.status = format!("Delete failed: {e}"); self.modal = None; }
@@ -764,6 +782,18 @@ impl App {
         if in_rect(hits.pause_btn, col, row) { self.tracker.toggle_pause(); self.status = if self.tracker.paused { "Clock paused.".into() } else { "Clock resumed.".into() }; return; }
         if in_rect(hits.backup_btn, col, row) { self.do_backup(db); return; }
         if in_rect(hits.book_add_btn, col, row) { self.modal = Some(Modal::AddBook { title: String::new() }); return; }
+        for (r, id) in &hits.book_edit { if in_rect(*r, col, row) {
+            if let Some(b) = self.books.iter().find(|b| &b.id == id) {
+                self.modal = Some(Modal::EditBook { id: b.id.clone(), title: b.title.clone() });
+            }
+            return;
+        }}
+        for (r, id) in &hits.book_del { if in_rect(*r, col, row) {
+            if let Some(b) = self.books.iter().find(|b| &b.id == id) {
+                self.modal = Some(Modal::ConfirmDelete { kind: "book".into(), id: b.id.clone(), label: b.title.clone(), detail: "This cannot be undone.".into() });
+            }
+            return;
+        }}
         if in_rect(hits.blur_btn, col, row) { self.screen_blurred = true; return; }
         for (r, rk) in &hits.range_tabs { if in_rect(*r, col, row) {
             if *rk == RangeKind::Custom { self.open_custom_range(); } else { self.set_range(db, *rk); }
