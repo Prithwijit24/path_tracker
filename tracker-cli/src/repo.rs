@@ -54,8 +54,14 @@ pub struct DashboardStats {
 
 #[derive(Clone, Debug)]
 pub struct DayPoint { pub date: NaiveDate, pub seconds: i64, pub completed: i64 }
-#[derive(Clone, Debug)]
-pub struct CategoryStat { pub category: String, pub open_topics: i64 }
+#[derive(Clone, Debug, Default)]
+pub struct CategoryStat {
+    pub category: String,
+    pub open_topics: i64,
+    pub open_subtopics: i64,
+    pub open_tasks: i64,
+    pub overdue_open: i64,
+}
 
 pub const CATEGORIES: [&str; 3] = ["theoretical", "technical", "soft_skills"];
 pub fn category_label(cat: &str) -> &str {
@@ -322,23 +328,35 @@ impl<'a> Repo<'a> {
             params![s,e,s,e],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
 
-        // One grouped query for all categories instead of 3 per category.
-        // Category share counts open topics per category: topics that still have
-        // at least one pending task anywhere on the board (no range/date filter).
-        let mut by_cat: std::collections::HashMap<String,i64> = std::collections::HashMap::new();
+        // One grouped query for all per-category open-state KPIs: open topics,
+        // subtopics and tasks are current-board snapshots (no range filter), and
+        // overdue counts pending tasks dated before today.
+        let mut by_cat: std::collections::HashMap<String, CategoryStat> = std::collections::HashMap::new();
         {
             let mut stmt = self.con.prepare(
-                "SELECT t.category, COUNT(DISTINCT t.id)
-                 FROM topics t JOIN subtopics s ON s.topic_id=t.id
-                 JOIN tasks tk ON tk.subtopic_id=s.id
-                 WHERE tk.status <> 'completed'
+                "SELECT t.category,
+                        COUNT(DISTINCT t.id) FILTER (WHERE tk.status <> 'completed'),
+                        COUNT(DISTINCT s.id) FILTER (WHERE tk.status <> 'completed'),
+                        COUNT(*) FILTER (WHERE tk.status <> 'completed'),
+                        COUNT(*) FILTER (WHERE tk.status <> 'completed' AND tk.task_date < CAST(? AS DATE))
+                 FROM topics t
+                 LEFT JOIN subtopics s ON s.topic_id=t.id
+                 LEFT JOIN tasks tk ON tk.subtopic_id=s.id
                  GROUP BY t.category")?;
-            let rows = stmt.query_map([], |r| Ok((r.get::<_,String>(0)?, r.get::<_,i64>(1)?)))?;
-            for r in rows { let (c,open)=r?; by_cat.insert(c,open); }
+            let rows = stmt.query_map([&td], |r| Ok(CategoryStat {
+                category: r.get(0)?,
+                open_topics: r.get(1)?,
+                open_subtopics: r.get(2)?,
+                open_tasks: r.get(3)?,
+                overdue_open: r.get(4)?,
+            }))?;
+            for r in rows { let stat = r?; by_cat.insert(stat.category.clone(), stat); }
         }
         let mut category_stats = Vec::new();
         for cat in CATEGORIES {
-            category_stats.push(CategoryStat { category: cat.to_string(), open_topics: by_cat.get(cat).copied().unwrap_or(0) });
+            let mut stat = by_cat.remove(cat).unwrap_or_default();
+            stat.category = cat.to_string();
+            category_stats.push(stat);
         }
 
         // ONE query fetching today's tasks and overdue tasks together.

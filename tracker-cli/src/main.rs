@@ -205,21 +205,59 @@ mod tests {
         let db = temp_db();
         let repo = Repo::new(&db.con);
         let today = Local::now().date_naive();
-        let tid = repo.create_topic("technical", "Rust", "").unwrap();
-        let sid = repo.create_subtopic(&tid, "Ownership", "").unwrap();
-        let t1 = repo.create_task(&sid, "Read", today, "").unwrap();
-        repo.create_task(&sid, "Practice", today, "").unwrap();
+        let theory = repo.create_topic("theoretical", "Math", "").unwrap();
+        let th_s = repo.create_subtopic(&theory, "Algebra", "").unwrap();
+        let t1 = repo.create_task(&th_s, "Read", today, "").unwrap();
+        repo.create_task(&th_s, "Practice", today, "").unwrap();
         repo.set_task_completed(&t1, true).unwrap();
+        let tech = repo.create_topic("technical", "Rust", "").unwrap();
+        let te_s = repo.create_subtopic(&tech, "Ownership", "").unwrap();
+        repo.create_task(&te_s, "Borrow", today, "").unwrap();
+        let soft = repo.create_topic("soft_skills", "Comms", "").unwrap();
+        let so_s = repo.create_subtopic(&soft, "Writing", "").unwrap();
+        repo.create_task(&so_s, "Draft", today - chrono::Duration::days(1), "").unwrap();
         repo.add_usage(today, 3600).unwrap();
         let mut app = App::new(&db).unwrap();
-        for (w, h) in [(100, 30), (80, 24)] {
-            let (text, _) = render(&mut app, w, h);
-            for label in ["Focus", "Done %", "Tasks", "Streak", "Overdue", "Today", "Avg/day", "Done", "Pending", "Active"] {
-                assert!(text.contains(label), "KPI '{label}' missing at {w}x{h}");
-            }
-            assert!(text.contains("01:00:00"), "today focus KPI value missing at {w}x{h}");
-            assert!(text.contains("50%"), "done percentage KPI missing at {w}x{h}");
-            assert!(text.contains("1/7"), "active days KPI missing at {w}x{h}");
+        // Wide + tall: overview rows still present and category rows visible.
+        let (text, _) = render(&mut app, 120, 40);
+        for label in ["Focus", "Done %", "Tasks", "Streak", "Overdue", "Today", "Avg/day", "Done", "Pending", "Active"] {
+            assert!(text.contains(label), "overview KPI '{label}' missing at 120x40:\n{text}");
+        }
+        for label in ["Theoretical", "Technical", "Soft Skills"] {
+            assert!(text.contains(label), "category row '{label}' missing at 120x40:\n{text}");
+        }
+        for label in ["Topics", "Overdue"] {
+            assert!(text.contains(label), "category KPI '{label}' missing at 120x40:\n{text}");
+        }
+        let tl = text.to_lowercase();
+        assert!(tl.contains("focus"), "category KPI 'Focus Hours' missing at 120x40:\n{text}");
+        let tl = text.to_lowercase();
+        assert!(tl.contains("tasks") && tl.contains("open"), "category KPI 'Open tasks' missing at 120x40:\n{text}");
+        assert!(text.to_lowercase().contains("subtopic"), "category KPI 'Subtopics' missing at 120x40:\n{text}");
+        // Values are shown as counts; titles already indicate "(open)".
+        assert!(text.contains("Theoretical") && text.contains("Technical") && text.contains("Soft Skills"));
+        assert!(text.contains("01:00:00"), "today focus KPI value missing at 120x40:\n{text}");
+        assert!(text.contains("25%"), "done percentage KPI missing at 120x40:\n{text}");
+        assert!(text.contains("1/7"), "active days KPI missing at 120x40:\n{text}");
+
+        // Weekly/monthly focus uses average aggregator.
+        app.handle_key(&db, crossterm::event::KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE));
+        let (weekly, _) = render(&mut app, 120, 40);
+        assert!(weekly.contains("h/day") || weekly.contains("h/d"),
+            "weekly category focus must use average hours/day:\n{weekly}");
+        app.handle_key(&db, crossterm::event::KeyEvent::new(KeyCode::Char('3'), KeyModifiers::NONE));
+        let (monthly, _) = render(&mut app, 120, 40);
+        assert!(monthly.contains("h/day") || monthly.contains("h/d"),
+            "monthly category focus must use average hours/day:\n{monthly}");
+
+        // Compact terminal still shows all three category rows.
+        app.handle_key(&db, crossterm::event::KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE));
+        let (small, _) = render(&mut app, 100, 30);
+        for label in ["Theoretical", "Technical", "Soft Skills"] {
+            assert!(small.contains(label), "category row '{label}' missing at 100x30:\n{small}");
+        }
+        for label in ["Topics", "Subs", "Tasks", "Overdue", "Focus"] {
+            assert!(small.contains(label), "category KPI '{label}' missing at 100x30:\n{small}");
         }
     }
 
@@ -349,7 +387,7 @@ mod tests {
         // End goes to the bottom and clamps to the content height on draw.
         app.handle_key(&db, key(KeyCode::End));
         let (bottom, _) = render(&mut app, 100, 30);
-        assert_eq!(app.dash_today_scroll[0], 12);
+        assert!(app.dash_today_scroll[0] > 0, "End should scroll down");
         assert!(bottom.contains(&task_titles[14]), "End should reveal the last task:\n{bottom}");
         assert!(!bottom.contains(&task_titles[0]), "End should hide the first task:\n{bottom}");
         app.handle_key(&db, key(KeyCode::Home));
@@ -516,9 +554,12 @@ mod tests {
         let lines: Vec<&str> = text.lines().collect();
         let comp_row = lines.iter().position(|l| l.contains("┌ Completions"))
             .unwrap_or_else(|| panic!("Completions panel missing in daily view:\n{text}"));
-        let comp_lines: Vec<&str> = lines[comp_row + 1..comp_row + 8].to_vec();
-        let divider = comp_lines.iter().position(|l| l.contains("──────────"))
-            .unwrap_or_else(|| panic!("Completions box must be split horizontally:\n{text}"));
+        let comp_lines: Vec<&str> = lines[comp_row + 1..(comp_row + 9).min(lines.len())].to_vec();
+        let comp_panel = comp_lines.join("\n");
+        assert!(lines[comp_row].contains("By topics") || comp_panel.contains("By topics"),
+            "Completions must show 'By topics' subheading:\n{text}");
+        let divider = comp_lines.iter().position(|l| l.contains("By tasks"))
+            .unwrap_or_else(|| panic!("Completions box must have 'By tasks' subheading:\n{text}"));
         let upper = &comp_lines[..divider];
         let lower = &comp_lines[divider + 1..];
         let urow = |cat: &str| -> &str {

@@ -196,10 +196,129 @@ fn format_short_duration(total: i64) -> String {
     if h > 0 { format!("{h}h {m:02}m") } else { format!("{m}m") }
 }
 
+fn draw_kpi_card(
+    f: &mut Frame,
+    rect: Rect,
+    title: &str,
+    value: &str,
+    title_color: ratatui::style::Color,
+    value_color: ratatui::style::Color,
+) {
+    let interior = rect.width.saturating_sub(2) as usize;
+    let title_text = if title.chars().count() + 1 <= interior {
+        format!(" {title}")
+    } else {
+        title.to_string()
+    };
+    let block = Block::default().borders(Borders::ALL)
+        .border_style(Style::default().fg(theme::border_soft()))
+        .style(theme::surface())
+        .title(Span::styled(title_text, Style::default().fg(title_color).add_modifier(Modifier::BOLD)));
+    f.render_widget(Paragraph::new(Span::styled(value.to_string(), Style::default().fg(value_color).add_modifier(Modifier::BOLD)))
+        .alignment(Alignment::Center).block(block), rect);
+}
+
+fn pick_kpi_title(options: &[&str], card_width: u16) -> (String, bool) {
+    let avail = card_width.saturating_sub(2) as usize;
+    for opt in options {
+        if opt.chars().count() <= avail {
+            return (opt.to_string(), opt.to_ascii_lowercase().contains("open"));
+        }
+    }
+    let last = options.last().copied().unwrap_or("");
+    (clip_text(last, avail.max(1)), last.to_ascii_lowercase().contains("open"))
+}
+
+fn format_focus_hours_value_days(total_seconds: i64, range: RangeKind, range_days: i64, _value_width: u16) -> String {
+    let total_hours = total_seconds.max(0) as f64 / 3600.0;
+    match range {
+        RangeKind::Weekly | RangeKind::Monthly => {
+            let avg = total_hours / range_days.max(1) as f64;
+            format!("{avg:.1}h/d")
+        }
+        _ => format!("{total_hours:.1}h"),
+    }
+}
+
+fn draw_category_kpi_row(
+    f: &mut Frame,
+    rect: Rect,
+    cat: &str,
+    stat: &crate::repo::CategoryStat,
+    focus_value: &str,
+) {
+    if rect.height == 0 || rect.width < 12 { return; }
+    let color = theme::cat_color(cat);
+    let label_w = if rect.width >= 64 { 12u16 } else { 6u16 };
+    let full_label = category_label(cat);
+    let short_label = match cat {
+        "theoretical" => "Theory",
+        "technical" => "Tech",
+        "soft_skills" => "Soft",
+        _ => cat,
+    };
+    let label = if full_label.chars().count() <= label_w as usize { full_label } else { short_label };
+    let label_rect = Rect { x: rect.x, y: rect.y + rect.height.saturating_sub(1) / 2, width: label_w, height: 1 };
+    f.render_widget(Paragraph::new(Span::styled(label.to_string(), Style::default().fg(color).add_modifier(Modifier::BOLD)))
+        .alignment(Alignment::Center), label_rect);
+
+    let cards_rect = Rect { x: rect.x + label_w, y: rect.y, width: rect.width - label_w, height: rect.height };
+    let cols = Layout::default().direction(Direction::Horizontal)
+        .constraints([Constraint::Ratio(1, 5); 5]).split(cards_rect);
+
+    // Compact mode for very short rows: single-line "Label: value" cells.
+    if rect.height < 3 {
+        let items: [(&str, String, ratatui::style::Color); 5] = [
+            ("Topics", stat.open_topics.to_string(), color),
+            ("Subs", stat.open_subtopics.to_string(), color),
+            ("Tasks", stat.open_tasks.to_string(), color),
+            ("Overdue", stat.overdue_open.to_string(), if stat.overdue_open > 0 { theme::bad() } else { theme::muted() }),
+            ("Focus", focus_value.to_string(), theme::accent()),
+        ];
+        for (i, (name, val, vcolor)) in items.iter().enumerate() {
+            let text = clip_text(&format!("{name} {val}"), cols[i].width as usize);
+            f.render_widget(
+                Paragraph::new(Span::styled(text, Style::default().fg(*vcolor)))
+                    .alignment(Alignment::Center),
+                cols[i],
+            );
+        }
+        return;
+    }
+
+    let metrics: [(&str, &[&str], i64, ratatui::style::Color); 4] = [
+        ("topics", &["Total topics (open)", "Topics (open)", "Open topics", "Topics", "Top"], stat.open_topics, color),
+        ("subtopics", &["Total subtopics (open)", "Subtopics (open)", "Open subtopics", "Subtopics", "Subs"], stat.open_subtopics, color),
+        ("tasks", &["Total tasks (open)", "Tasks (open)", "Open tasks", "Tasks"], stat.open_tasks, color),
+        ("overdue", &["Overdue (open)", "Overdue open", "Overdue", "Late"], stat.overdue_open,
+            if stat.overdue_open > 0 { theme::bad() } else { theme::muted() }),
+    ];
+    for (i, (_key, title_options, count, value_color)) in metrics.iter().enumerate() {
+        let (title, title_has_open) = pick_kpi_title(title_options, cols[i].width);
+        let inner_w = cols[i].width.saturating_sub(2) as usize;
+        let with_suffix = format!("{count} open");
+        let value = if !title_has_open && with_suffix.chars().count() <= inner_w {
+            with_suffix
+        } else {
+            count.to_string()
+        };
+        draw_kpi_card(f, cols[i], &title, &value, *value_color, *value_color);
+    }
+    let focus_idx = 4usize;
+    let (focus_title, _) = pick_kpi_title(&["Focus Hours", "Focus hrs", "Focus"], cols[focus_idx].width);
+    draw_kpi_card(f, cols[focus_idx], &focus_title, focus_value, theme::accent(), theme::accent());
+}
+
 fn draw_dashboard(f: &mut Frame, app: &mut App, hits: &mut Hitboxes, area: Rect) {
-    // Slim header (range tabs + date), two rows of bordered KPI cards, then charts.
+    // Slim header (range tabs + date), KPI cards, then charts. Tall terminals
+    // show the two overview rows plus the three per-category rows; short
+    // terminals keep the per-category rows (compact when needed) so charts and
+    // category panes stay usable.
+    let show_overview = area.height >= 30;
+    let compact_cat_rows = !show_overview && area.height < 26;
+    let kpi_h = if show_overview { 15 } else if compact_cat_rows { 3 } else { 9 };
     let rows = Layout::default().direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Length(6), Constraint::Min(8)])
+        .constraints([Constraint::Length(1), Constraint::Length(kpi_h), Constraint::Min(4)])
         .split(area);
 
     let header = Layout::default().direction(Direction::Horizontal)
@@ -250,19 +369,38 @@ fn draw_dashboard(f: &mut Frame, app: &mut App, hits: &mut Hitboxes, area: Rect)
             ("Active", format!("{active_days}/{days}"), theme::cat_color("theoretical")),
         ],
     ];
-    let kpi_rows = Layout::default().direction(Direction::Vertical)
-        .constraints([Constraint::Length(3), Constraint::Length(3)]).split(rows[1]);
-    for (row_idx, row_cards) in cards.iter().enumerate() {
-        let cols = Layout::default().direction(Direction::Horizontal)
-            .constraints([Constraint::Ratio(1, 5); 5]).split(kpi_rows[row_idx]);
-        for (i, (label, val, color)) in row_cards.iter().enumerate() {
-            let block = Block::default().borders(Borders::ALL)
-                .border_style(Style::default().fg(theme::border_soft()))
-                .style(theme::surface())
-                .title(Span::styled(format!(" {label}"), Style::default().fg(*color).add_modifier(Modifier::BOLD)));
-            f.render_widget(Paragraph::new(Span::styled(val.clone(), Style::default().fg(*color).add_modifier(Modifier::BOLD)))
-                .alignment(Alignment::Center).block(block), cols[i]);
+    let cat_row_h = if compact_cat_rows { 1 } else { 3 };
+    let kpi_rows = if show_overview {
+        Layout::default().direction(Direction::Vertical)
+            .constraints([Constraint::Length(3); 5]).split(rows[1]).to_vec()
+    } else {
+        Layout::default().direction(Direction::Vertical)
+            .constraints([Constraint::Length(cat_row_h); 3]).split(rows[1]).to_vec()
+    };
+    if show_overview {
+        for (row_idx, row_cards) in cards.iter().enumerate() {
+            let cols = Layout::default().direction(Direction::Horizontal)
+                .constraints([Constraint::Ratio(1, 5); 5]).split(kpi_rows[row_idx]);
+            for (i, (label, val, color)) in row_cards.iter().enumerate() {
+                draw_kpi_card(f, cols[i], label, val, *color, *color);
+            }
         }
+    }
+    let focus_total = app.dashboard.total_seconds;
+    let range_days = app.dashboard.series.len().max(1) as i64;
+    let range = app.range;
+    let cat_offset = if show_overview { 2 } else { 0 };
+    for (cat_idx, cat) in CATEGORIES.iter().enumerate() {
+        let stat = app.dashboard.category_stats.iter()
+            .find(|s| s.category == *cat).cloned().unwrap_or_default();
+        let row = kpi_rows[cat_offset + cat_idx];
+        // Value width inside a card drives whether the avg suffix can use "h/day".
+        let label_w = if row.width >= 64 { 12u16 } else { 6u16 };
+        let card_w = row.width.saturating_sub(label_w) / 5;
+        let focus_value = format_focus_hours_value_days(
+            focus_total, range, range_days, card_w.saturating_sub(2),
+        );
+        draw_category_kpi_row(f, row, cat, &stat, &focus_value);
     }
 
     draw_charts(f, app, hits, rows[2]);
@@ -375,14 +513,43 @@ fn draw_hbar_row(
     }
 }
 
+/// Draw a centered horizontal divider with an embedded sub-heading label,
+/// e.g. `───────── By tasks ─────────`.
+fn draw_divider_heading(buf: &mut ratatui::buffer::Buffer, x: u16, y: u16, width: u16, label: &str) {
+    if width == 0 { return; }
+    for dx in 0..width {
+        let cell = &mut buf[(x + dx, y)];
+        cell.set_symbol("─").set_fg(theme::border_soft()).set_bg(theme::panel());
+    }
+    let text = format!(" {label} ");
+    let tlen = text.chars().count() as u16;
+    if tlen + 4 <= width {
+        let start = x + (width - tlen) / 2;
+        for (i, ch) in text.chars().enumerate() {
+            let xx = start + i as u16;
+            let cell = &mut buf[(xx, y)];
+            cell.set_symbol(&ch.to_string()).set_style(
+                Style::default().fg(theme::muted()).bg(theme::panel()).add_modifier(Modifier::BOLD),
+            );
+        }
+    }
+}
+
 /// Daily Completions chart: box split horizontally into two category charts.
 /// Upper: category completion by topics (a topic counts as done when all of
-/// its tasks due today are completed).
-/// Lower: category completion by tasks due today.
-/// Both halves use the same category labels (Theory / Tech / Soft), differing
-/// only in the completed/total (percentage) numbers and bar fill.
+/// its tasks due today are completed). Lower: category completion by tasks due
+/// today. Both halves use the same category labels (Theory / Tech / Soft),
+/// differing only in the completed/total (percentage) numbers and bar fill.
 fn draw_daily_completions(f: &mut Frame, area: Rect, tasks: &[Task]) {
-    let block = chart_block(" Completions ", theme::good());
+    let inner_h_guess = area.height.saturating_sub(2);
+    let inner_w_guess = area.width.saturating_sub(2);
+    let compact_title = inner_h_guess < 8;
+    let title = if compact_title && inner_w_guess >= " Completions · By topics ".chars().count() as u16 {
+        " Completions · By topics "
+    } else {
+        " Completions "
+    };
+    let block = chart_block(title, theme::good());
     f.render_widget(block.clone(), area);
     let inner = block.inner(area);
     if inner.height < 2 || inner.width < 8 { return; }
@@ -416,19 +583,36 @@ fn draw_daily_completions(f: &mut Frame, area: Rect, tasks: &[Task]) {
         }
     }
 
-    // Split into two stacked sections separated by a horizontal divider.
-    let divider = inner.height >= 4;
-    let usable = inner.height - divider as u16;
-    let upper_h = (usable / 2).max(1);
-    let lower_h = usable.saturating_sub(upper_h);
-    let upper_y = inner.y;
-    let divider_y = inner.y + upper_h;
-    let lower_y = divider_y + if divider { 1 } else { 0 };
-    if divider {
-        let buf = f.buffer_mut();
-        for dx in 0..inner.width {
-            buf[(inner.x + dx, divider_y)].set_symbol("─").set_fg(theme::border_soft());
-        }
+    // Layout:
+    // - inner height >= 8: dedicated "By topics" row, 3 topic bars, divider
+    //   with "By tasks" label, 3 task bars.
+    // - inner height == 7: "By topics" in the panel title, 3 topic bars,
+    //   divider with "By tasks" label, 3 task bars.
+    // - smaller: preserve the compact split with as many rows as fit.
+    let (upper_y, upper_h, divider_y, lower_y, lower_h) = if inner.height >= 8 {
+        let by_topics_y = inner.y;
+        f.render_widget(
+            Paragraph::new(Span::styled(
+                "By topics",
+                Style::default().fg(theme::muted()).add_modifier(Modifier::BOLD),
+            )).alignment(Alignment::Center),
+            Rect { x: inner.x, y: by_topics_y, width: inner.width, height: 1 },
+        );
+        (inner.y + 1, 3u16, inner.y + 4, inner.y + 5, 3u16)
+    } else if inner.height == 7 {
+        (inner.y, 3u16, inner.y + 3, inner.y + 4, 3u16)
+    } else {
+        let divider = inner.height >= 4;
+        let usable = inner.height - divider as u16;
+        let upper_h = (usable / 2).max(1);
+        let lower_h = usable.saturating_sub(upper_h);
+        let divider_y = inner.y + upper_h;
+        let lower_y = divider_y + if divider { 1 } else { 0 };
+        (inner.y, upper_h, divider_y, lower_y, lower_h)
+    };
+    if inner.height >= 4 {
+        let label = if inner.height >= 7 || inner.width >= 14 { "By tasks" } else { "" };
+        draw_divider_heading(f.buffer_mut(), inner.x, divider_y, inner.width, label);
     }
 
     let pct_of = |done: u64, total: u64| if total > 0 { (done * 100 + total / 2) / total } else { 0 };
@@ -446,9 +630,6 @@ fn draw_daily_completions(f: &mut Frame, area: Rect, tasks: &[Task]) {
         (["Theo", "Tech", "Soft"], 4),
         (["Th", "Te", "So"], 2),
     ];
-    // Pick the richest combination that still leaves a useful horizontal bar.
-    // Preference: full category names + "done/total (pct%)", compact variants
-    // at narrow widths.
     let candidates: [(usize, u8); 11] = [
         (0, 0), (0, 1), (1, 0), (1, 1), (2, 1),
         (0, 2), (1, 2), (2, 2), (0, 3), (1, 3), (2, 3),
@@ -477,11 +658,13 @@ fn draw_daily_completions(f: &mut Frame, area: Rect, tasks: &[Task]) {
     let buf = f.buffer_mut();
     for i in 0..3usize {
         if i as u16 >= upper_h { break; }
+        let y = upper_y + i as u16;
+        if y >= inner.y + inner.height { break; }
         let (done, total) = topic_stats[i];
         let stat = fmt_stat(done, total, stat_mode);
         let stat_color = if done > 0 { theme::good() } else { theme::muted() };
         draw_hbar_row(
-            buf, inner.x, upper_y + i as u16, inner.width,
+            buf, inner.x, y, inner.width,
             labels[i], theme::cat_color(CATEGORIES[i]),
             label_w, bar_w, stat_w,
             done, total, &stat, stat_color,
@@ -970,13 +1153,27 @@ fn draw_category_box(
 }
 
 fn draw_charts(f: &mut Frame, app: &mut App, hits: &mut Hitboxes, area: Rect) {
-    // Keep the category boxes (bottom) taller than the chart strip while leaving
-    // the donut enough room for its legend plus at least a couple of pie rows.
-    let top_h = (((area.height as u32 * 53) / 100) as u16)
-        .max(5)
-        .min(area.height.saturating_sub(3).max(3));
+    // The completions panel needs 10 rows for its two sub-headings plus three
+    // bars in each half; keep enough rows below for the category Today/Overdue
+    // panes when the terminal is tall enough.
+    let mut top_h = if area.height >= 18 {
+        10
+    } else if area.height >= 15 {
+        9
+    } else if area.height >= 12 {
+        7
+    } else if area.height > 2 {
+        (area.height / 2 + 1).min(area.height.saturating_sub(2).max(1))
+    } else {
+        area.height
+    };
+    // Preserve at least a minimal bottom pane (header + a couple content lines).
+    let min_bottom = if area.height >= 10 { 5 } else if area.height >= 8 { 4 } else { 2 };
+    if area.height > min_bottom {
+        top_h = top_h.min(area.height - min_bottom);
+    }
     let rows = Layout::default().direction(Direction::Vertical)
-        .constraints([Constraint::Length(top_h), Constraint::Min(3)]).split(area);
+        .constraints([Constraint::Length(top_h), Constraint::Min(1)]).split(area);
 
     let top_constraints = if rows[0].width >= 70 {
         [Constraint::Ratio(7, 16), Constraint::Ratio(4, 16), Constraint::Ratio(5, 16)]
