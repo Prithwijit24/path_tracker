@@ -21,8 +21,8 @@ Text fields show a visible cursor while editing.
 - Views: top bar only (`Tab` / `Shift+Tab` cycle, `F1` Dashboard, `F2` Board, `Esc` Detail → Board)
 - Mouse: click tabs, range buttons, dashboard category panes, topic cards, subtopics, `[ ]`, `[edit]`, `[del]`, modal buttons
 - Dashboard: `h/l` or `1-5` change range (Daily → Weekly → Monthly → Yearly → Custom), `r` refresh, `Enter` → Board
-- Dashboard daily charts: Completions shows three category bars (gray = tasks due today, green = completed) with done/total + percentage labels; Focused minutes is a donut filling across the full 24-hour day
-- Category share donut is based on total open items (pending tasks) in the board per category
+- Dashboard daily charts: Completions is split horizontally — upper half has horizontal topic bars, lower half has horizontal task bars (gray = due, green = completed, with done/total and percentage labels); Focus hours is a donut filling across the full 24-hour day and labelled in hours
+- Category share donut counts open topics (topics with at least one pending task) per category and shows each category's percentage in the legend
 - Dashboard category boxes: `[` / `]` cycle focus across the 6 Today/Overdue panes, `↑/↓` or `j/k` scroll, `PgUp/PgDn` page, `Home/End` jump; click or mouse-wheel over a pane to focus and scroll it
 - Board: `←/→` or `h/l` column, `↑/↓` or `j/k` topic, `Home/End`, `Enter` open, `a` add topic, `e` edit, `d` delete
 - Detail: `←/→` or `h/l` switch pane (Subtopics ↔ Tasks), `↑/↓` or `j/k` move in focused pane, `Home/End`

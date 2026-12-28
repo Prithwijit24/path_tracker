@@ -55,7 +55,7 @@ pub struct DashboardStats {
 #[derive(Clone, Debug)]
 pub struct DayPoint { pub date: NaiveDate, pub seconds: i64, pub completed: i64 }
 #[derive(Clone, Debug)]
-pub struct CategoryStat { pub category: String, pub open_items: i64 }
+pub struct CategoryStat { pub category: String, pub open_topics: i64 }
 
 pub const CATEGORIES: [&str; 3] = ["theoretical", "technical", "soft_skills"];
 pub fn category_label(cat: &str) -> &str {
@@ -323,12 +323,12 @@ impl<'a> Repo<'a> {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
 
         // One grouped query for all categories instead of 3 per category.
-        // Category share reflects the current board workload: every open (pending)
-        // task in each category, regardless of due date or the selected range.
+        // Category share counts open topics per category: topics that still have
+        // at least one pending task anywhere on the board (no range/date filter).
         let mut by_cat: std::collections::HashMap<String,i64> = std::collections::HashMap::new();
         {
             let mut stmt = self.con.prepare(
-                "SELECT t.category, COUNT(*)
+                "SELECT t.category, COUNT(DISTINCT t.id)
                  FROM topics t JOIN subtopics s ON s.topic_id=t.id
                  JOIN tasks tk ON tk.subtopic_id=s.id
                  WHERE tk.status <> 'completed'
@@ -338,7 +338,7 @@ impl<'a> Repo<'a> {
         }
         let mut category_stats = Vec::new();
         for cat in CATEGORIES {
-            category_stats.push(CategoryStat { category: cat.to_string(), open_items: by_cat.get(cat).copied().unwrap_or(0) });
+            category_stats.push(CategoryStat { category: cat.to_string(), open_topics: by_cat.get(cat).copied().unwrap_or(0) });
         }
 
         // ONE query fetching today's tasks and overdue tasks together.

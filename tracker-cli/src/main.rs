@@ -406,40 +406,53 @@ mod tests {
     }
 
     #[test]
-    fn category_share_counts_open_items_across_board() {
+    fn category_share_counts_open_topics_with_percentages() {
         let db = temp_db();
         let repo = Repo::new(&db.con);
         let today = Local::now().date_naive();
+        // 1 open Theoretical topic (with both an open and a completed task).
         let theory = repo.create_topic("theoretical", "Theory", "").unwrap();
         let ts = repo.create_subtopic(&theory, "Core", "").unwrap();
         repo.create_task(&ts, "Open today", today, "").unwrap();
         let done = repo.create_task(&ts, "Done task", today, "").unwrap();
         repo.set_task_completed(&done, true).unwrap();
-        let tech = repo.create_topic("technical", "Rust", "").unwrap();
-        let rs = repo.create_subtopic(&tech, "Core", "").unwrap();
+        // 2 open Technical topics (multiple tasks still count each topic once).
+        let tech1 = repo.create_topic("technical", "Rust", "").unwrap();
+        let rs = repo.create_subtopic(&tech1, "Core", "").unwrap();
         repo.create_task(&rs, "Open overdue", today - chrono::Duration::days(3), "").unwrap();
         repo.create_task(&rs, "Open future", today + chrono::Duration::days(5), "").unwrap();
+        let tech2 = repo.create_topic("technical", "Go", "").unwrap();
+        let gs = repo.create_subtopic(&tech2, "Core", "").unwrap();
+        repo.create_task(&gs, "Open today", today, "").unwrap();
+        // A fully completed Technical topic is not open.
+        let closed = repo.create_topic("technical", "Closed", "").unwrap();
+        let cs = repo.create_subtopic(&closed, "Core", "").unwrap();
+        let closed_task = repo.create_task(&cs, "Done", today, "").unwrap();
+        repo.set_task_completed(&closed_task, true).unwrap();
+        // 1 open Soft Skills topic.
         let soft = repo.create_topic("soft_skills", "Comms", "").unwrap();
         let ss = repo.create_subtopic(&soft, "Core", "").unwrap();
         repo.create_task(&ss, "Open today", today, "").unwrap();
 
-        let open_items = |stats: &repo::DashboardStats, cat: &str| stats.category_stats.iter()
-            .find(|c| c.category == cat).unwrap().open_items;
+        let open_topics = |stats: &repo::DashboardStats, cat: &str| stats.category_stats.iter()
+            .find(|c| c.category == cat).unwrap().open_topics;
         for range in ["daily", "yearly"] {
             let (s, e) = range_bounds(range, None, None, today).unwrap();
             let stats = repo.dashboard_stats(s, e).unwrap();
-            assert_eq!(open_items(&stats, "theoretical"), 1);
-            assert_eq!(open_items(&stats, "technical"), 2,
-                "open items include pending tasks from every date, not just the selected range");
-            assert_eq!(open_items(&stats, "soft_skills"), 1);
+            assert_eq!(open_topics(&stats, "theoretical"), 1);
+            assert_eq!(open_topics(&stats, "technical"), 2,
+                "open topics count topics with pending tasks once, regardless of task count or date");
+            assert_eq!(open_topics(&stats, "soft_skills"), 1);
         }
 
         let mut app = App::new(&db).unwrap();
         app.handle_key(&db, crossterm::event::KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE));
         let (text, _) = render(&mut app, 100, 30);
-        assert!((text.contains("Tech2") || text.contains("Te2"))
-                && (text.contains("Soft1") || text.contains("So1")),
-            "category share legend must show open item counts:\n{text}");
+        // 1 Theory / 2 Tech / 1 Soft = 25% / 50% / 25% in the donut legend.
+        for needle in ["●Th25%", "●Te50%", "●So25%"] {
+            assert!(text.contains(needle),
+                "category share legend must show category + percentage ({needle}):\n{text}");
+        }
     }
 
     #[test]
@@ -463,7 +476,7 @@ mod tests {
     }
 
     #[test]
-    fn daily_charts_show_three_category_bars_and_24h_focus_donut() {
+    fn daily_charts_split_topics_tasks_and_show_24h_focus_hours() {
         let db = temp_db();
         let repo = Repo::new(&db.con);
         let today = Local::now().date_naive();
@@ -475,11 +488,7 @@ mod tests {
         let tech = repo.create_topic("technical", "Rust", "").unwrap();
         let rs = repo.create_subtopic(&tech, "Ownership", "").unwrap();
         repo.create_task(&rs, "Borrow rules", today, "").unwrap();
-        let soft = repo.create_topic("soft_skills", "Comms", "").unwrap();
-        let ss = repo.create_subtopic(&soft, "Listening", "").unwrap();
-        let listen = repo.create_task(&ss, "Practice", today, "").unwrap();
-        repo.set_task_completed(&listen, true).unwrap();
-        repo.add_usage(today, 21600).unwrap(); // 360 min = 25% of the 24h day
+        repo.add_usage(today, 21600).unwrap(); // 6 hours = 25% of the 24h day
 
         let mut app = App::new(&db).unwrap();
         app.handle_key(&db, crossterm::event::KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE));
@@ -492,44 +501,51 @@ mod tests {
         let lines: Vec<&str> = text.lines().collect();
         let comp_row = lines.iter().position(|l| l.contains("┌ Completions"))
             .unwrap_or_else(|| panic!("Completions panel missing in daily view:\n{text}"));
-        let labels_row = lines.get(comp_row + 1).unwrap_or(&"");
-        assert!(labels_row.contains("1/2 50%") && labels_row.contains("0/1 0%")
-                && labels_row.contains("1/1 100%"),
-            "each category bar should label done/total with its percentage: {labels_row:?}\n{text}");
-        assert!(lines.iter().skip(comp_row + 1).take(6)
-                .any(|l| l.contains("Theory") && l.contains("Tech") && l.contains("Soft")),
-            "daily completion bars should be labelled by category:\n{text}");
-        assert!(!lines.iter().skip(comp_row + 1).take(6).any(|l| l.contains("Percent")),
-            "the second percentage bar must be removed:\n{text}");
-        assert!(text.contains("360m / 24h · 25%"),
-            "daily focused-minutes donut should use the full 24h day and show percent:\n{text}");
+        let comp_lines: Vec<&str> = lines[comp_row + 1..comp_row + 6].to_vec();
+        let divider = comp_lines.iter().position(|l| l.contains("──────────"))
+            .unwrap_or_else(|| panic!("Completions box must be split horizontally:\n{text}"));
+        let upper: String = comp_lines[..divider].join("\n");
+        let lower: String = comp_lines[divider + 1..].join("\n");
+        assert!(upper.contains("Algorithms") && upper.contains("1/2 50%"),
+            "upper half must show horizontal topic bars with stats:\n{upper}\n{text}");
+        assert!(upper.contains("Rust") && upper.contains("0/1 0%"),
+            "upper half must include every topic due today:\n{upper}\n{text}");
+        assert!(lower.contains("✓ Merge sort") && lower.contains("100%"),
+            "lower half must show completed task bars:\n{lower}\n{text}");
+        assert!(lower.contains("○ ") && lower.contains("0%"),
+            "lower half must show pending task bars:\n{lower}\n{text}");
+        assert!(!text.contains("Theory") && !text.contains("Percent"),
+            "old category/percentage bar layout must be gone:\n{text}");
 
-        // Three category bars: gray track plus green completed overlay in the same columns.
+        assert!(text.contains("Focus hours") && !text.contains("Focused minutes"),
+            "daily focus panel must be titled Focus hours:\n{text}");
+        assert!(text.contains("6.0h/24h · 25%") || text.contains("6.0h / 24h · 25%"),
+            "daily focus donut must show hours across the 24h day and percent:\n{text}");
+        assert!(!text.contains("360m"), "focus panel must not show minutes:\n{text}");
+
+        // Horizontal bars: gray track and green completion overlay share rows.
         let track = crate::theme::track();
         let good = crate::theme::good();
-        let mut overlapped_cols = 0;
-        let mut bar_runs = 0;
-        let mut in_run = false;
-        for x in 0..100 {
-            let has_track = (0..30).any(|y| buf[(x, y)].symbol() == "█" && buf[(x, y)].fg == track);
-            let has_good = (0..30).any(|y| buf[(x, y)].symbol() == "█" && buf[(x, y)].fg == good);
-            if has_track && has_good { overlapped_cols += 1; }
-            let is_bar = has_track || has_good;
-            if is_bar && !in_run { bar_runs += 1; }
-            in_run = is_bar;
+        let mut overlapped_rows = 0;
+        let mut bar_rows = 0;
+        for y in 0..30 {
+            let has_track = (0..100).any(|x| buf[(x, y)].symbol() == "█" && buf[(x, y)].fg == track);
+            let has_good = (0..100).any(|x| buf[(x, y)].symbol() == "█" && buf[(x, y)].fg == good);
+            if has_track && has_good { overlapped_rows += 1; }
+            if has_track || has_good { bar_rows += 1; }
         }
-        assert_eq!(bar_runs, 3, "daily completions must draw one bar per category");
-        assert!(overlapped_cols >= 2,
-            "gray task bar and green completed bar must overlap in the same columns");
+        assert!(overlapped_rows >= 1,
+            "partial topic bar must overlap gray track with green fill");
+        assert!(bar_rows >= 4, "topic and task horizontal bar rows must render ({bar_rows})");
 
-        // The focused-minutes gauge draws a filled braille arc (25% of the 24h ring).
+        // The focus-hours gauge draws a filled braille arc (25% of the 24h ring).
         let accent = crate::theme::accent();
         let has_focus_arc = (0..30).any(|y| (0..100).any(|x| {
             let cell = &buf[(x, y)];
             cell.fg == accent && cell.symbol().chars().next()
                 .map(|ch| ('\u{2800}'..='\u{28ff}').contains(&ch)).unwrap_or(false)
         }));
-        assert!(has_focus_arc, "focused-minutes panel must render a filled donut arc:\n{text}");
+        assert!(has_focus_arc, "focus-hours panel must render a filled donut arc:\n{text}");
     }
 
     #[test]
@@ -540,7 +556,7 @@ mod tests {
         for (cat, title) in [("theoretical", "Theory"), ("technical", "Rust"), ("soft_skills", "Comms")] {
             let tid = repo.create_topic(cat, title, "").unwrap();
             let sid = repo.create_subtopic(&tid, "Core", "").unwrap();
-            repo.create_task(&sid, "Read", today, "").unwrap(); // open item -> share value 1
+            repo.create_task(&sid, "Read", today, "").unwrap(); // open topic -> share value 1
         }
         let mut app = App::new(&db).unwrap();
         for (w, h) in [(100u16, 30u16), (80, 24)] {
@@ -555,17 +571,24 @@ mod tests {
                 .unwrap_or_else(|| panic!("left border missing at {w}x{h}"));
             let right = title_col + lines[title_row][title_col..].iter().position(|c| *c == '┐')
                 .unwrap_or_else(|| panic!("right border missing at {w}x{h}"));
-            let legend: String = lines[title_row + 1][left + 1..right].iter().collect();
-            assert_eq!(legend.matches('●').count(), 3, "all categories in legend at {w}x{h}: {legend:?}");
-            assert_eq!(legend.matches('1').count(), 3, "legend values missing at {w}x{h}: {legend:?}");
-            let lead = legend.chars().take_while(|c| *c == ' ').count();
-            let trail = legend.chars().rev().take_while(|c| *c == ' ').count();
-            assert!(lead.abs_diff(trail) <= 1, "legend not centred at {w}x{h}: {legend:?}");
-
+            let mut legend = String::new();
+            let mut legend_rows = 0;
             let mut pie_rows = 0;
-            for row in &lines[title_row + 2..] {
+            for row in &lines[title_row + 1..] {
                 if row.get(left) == Some(&'└') { break; }
                 let seg = &row[left + 1..right];
+                let has_braille = seg.iter().any(|c| ('\u{2800}'..='\u{28ff}').contains(c));
+                if !has_braille && pie_rows == 0 {
+                    let seg_s: String = seg.iter().collect();
+                    let lead = seg_s.chars().take_while(|c| *c == ' ').count();
+                    let trail = seg_s.chars().rev().take_while(|c| *c == ' ').count();
+                    assert!(lead.abs_diff(trail) <= 1,
+                        "legend not centred at {w}x{h}: {seg_s:?}");
+                    legend.push_str(&seg_s);
+                    legend.push(' ');
+                    legend_rows += 1;
+                    continue;
+                }
                 let cols: Vec<usize> = seg.iter().enumerate()
                     .filter(|(_, c)| ('\u{2800}'..='\u{28ff}').contains(c))
                     .map(|(i, _)| i).collect();
@@ -576,7 +599,15 @@ mod tests {
                 assert!(lo.abs_diff(right_gap) <= 1,
                     "donut off-centre at {w}x{h}: left gap {lo}, right gap {right_gap}");
             }
-            assert!(pie_rows >= 2, "donut must render below the legend at {w}x{h}");
+            assert!(legend_rows >= 1 && pie_rows >= 1,
+                "donut and legend must both render at {w}x{h}: legend_rows={legend_rows}, pie_rows={pie_rows}");
+            assert_eq!(legend.matches('●').count(), 3,
+                "all categories in legend at {w}x{h}: {legend:?}");
+            assert_eq!(legend.matches("33%").count(), 3,
+                "legend must show category percentages at {w}x{h}: {legend:?}");
+            if h >= 30 {
+                assert!(pie_rows >= 2, "donut must render below the legend at {w}x{h}");
+            }
         }
     }
 

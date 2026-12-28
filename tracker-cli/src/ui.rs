@@ -331,93 +331,187 @@ fn draw_centered_label(buf: &mut ratatui::buffer::Buffer, x0: u16, width: u16, y
     }
 }
 
-/// Daily Completions chart: one overlapped bar per category.
-/// Gray = tasks due today in that category, green overlay = completed among them;
-/// the data label shows completed/total alongside the percentage.
-fn draw_daily_completions(f: &mut Frame, area: Rect, data: &[(u64, u64); 3]) {
+/// Draw one horizontal bar row: label on the left, gray track + green fill in
+/// the middle, and a right-aligned data label. Positions are precomputed so
+/// every row in a section lines up.
+#[allow(clippy::too_many_arguments)]
+fn draw_hbar_row(
+    buf: &mut ratatui::buffer::Buffer,
+    x: u16, y: u16, width: u16,
+    label: &str, label_color: ratatui::style::Color,
+    label_w: u16, bar_w: u16, stat_w: u16,
+    fill: u64, total: u64,
+    stat: &str, stat_color: ratatui::style::Color,
+) {
+    let lbl = clip_text(label, label_w as usize);
+    for (i, ch) in lbl.chars().enumerate() {
+        let xx = x + i as u16;
+        if xx < x + width {
+            buf[(xx, y)].set_symbol(&ch.to_string()).set_fg(label_color);
+        }
+    }
+    let bar_x = x + label_w + 1;
+    if bar_w > 0 && total > 0 && bar_x + bar_w <= x + width {
+        for dx in 0..bar_w {
+            buf[(bar_x + dx, y)].set_symbol("█").set_fg(theme::track());
+        }
+        let filled = if fill == 0 {
+            0
+        } else {
+            ((fill.min(total) * bar_w as u64 + total / 2) / total) as u16
+        };
+        let filled = if fill > 0 { filled.max(1).min(bar_w) } else { 0 };
+        for dx in 0..filled {
+            buf[(bar_x + dx, y)].set_symbol("█").set_fg(theme::good());
+        }
+    }
+    let stat_x = x + width - stat_w;
+    let stat_text = format!("{:>width$}", clip_text(stat, stat_w as usize), width = stat_w as usize);
+    for (i, ch) in stat_text.chars().enumerate() {
+        let xx = stat_x + i as u16;
+        if (i as u16) < stat_w && xx < x + width {
+            buf[(xx, y)].set_symbol(&ch.to_string()).set_fg(stat_color);
+        }
+    }
+}
+
+/// Daily Completions chart: box split horizontally into
+/// upper = horizontal completion bars per topic,
+/// lower = horizontal completion bars per task due today.
+/// Gray track = tasks due, green fill = completed.
+fn draw_daily_completions(f: &mut Frame, area: Rect, tasks: &[Task]) {
     let block = chart_block(" Completions ", theme::good());
     f.render_widget(block.clone(), area);
     let inner = block.inner(area);
-    if inner.height < 3 || inner.width < 3 { return; }
+    if inner.height < 2 || inner.width < 8 { return; }
 
-    let plot_h = inner.height - 2;
-    let baseline = inner.y + plot_h;
-    let top_label_y = inner.y;
-    let bottom_label_y = inner.y + inner.height - 1;
-    let slot = (inner.width / 3).max(1);
-    let bar_w = slot.saturating_sub(2).clamp(2, 12).min(slot);
-    let cat_labels = if slot >= 6 {
-        ["Theory", "Tech", "Soft"]
-    } else if slot >= 4 {
-        ["Theo", "Tech", "Soft"]
-    } else {
-        ["Th", "Te", "So"]
+    let tree = group_today_tasks(tasks.iter());
+    let topics: Vec<(String, &str, u64, u64)> = tree.iter().map(|t| {
+        let total: u64 = t.subtopics.iter().map(|s| s.tasks.len() as u64).sum();
+        let done: u64 = t.subtopics.iter().flat_map(|s| &s.tasks)
+            .filter(|tk| tk.status == "completed").count() as u64;
+        (t.title.to_string(), t.category, done, total)
+    }).collect();
+    let task_rows: Vec<(&str, bool)> = tasks.iter()
+        .map(|t| (t.title.as_str(), t.status == "completed")).collect();
+
+    if topics.is_empty() && task_rows.is_empty() {
+        let msg = clip_text("No tasks due today", inner.width as usize);
+        draw_centered_label(f.buffer_mut(), inner.x, inner.width, inner.y, &msg, theme::muted());
+        return;
+    }
+
+    // Split into two stacked sections separated by a horizontal divider.
+    let divider = inner.height >= 5;
+    let usable = inner.height - divider as u16;
+    let upper_h = (usable / 2).max(1);
+    let lower_h = usable.saturating_sub(upper_h);
+    let upper_y = inner.y;
+    let divider_y = inner.y + upper_h;
+    let lower_y = divider_y + if divider { 1 } else { 0 };
+    if divider {
+        let buf = f.buffer_mut();
+        for dx in 0..inner.width {
+            buf[(inner.x + dx, divider_y)].set_symbol("─").set_fg(theme::border_soft());
+        }
+    }
+
+    let pct_of = |done: u64, total: u64| if total > 0 { (done * 100 + total / 2) / total } else { 0 };
+    let bar_w = (((inner.width as u32 * 28) / 100) as u16).clamp(4, 12)
+        .min(inner.width.saturating_sub(6));
+
+    // Choose the richest topic stat format that still leaves room for a label.
+    let min_label = 4u16.min(inner.width.saturating_sub(bar_w + 4 + 2));
+    let topic_stats_for = |mode: u8| -> Vec<String> {
+        topics.iter().map(|(_, _, done, total)| {
+            let pct = pct_of(*done, *total);
+            match mode {
+                0 => format!("{done}/{total} {pct}%"),
+                1 => format!("{done}/{total}"),
+                _ => format!("{pct}%"),
+            }
+        }).collect()
     };
+    let topic_stats = (0u8..3)
+        .map(|mode| {
+            let stats = topic_stats_for(mode);
+            let stat_w = stats.iter().map(|s| s.chars().count()).max().unwrap_or(0) as u16;
+            let label_w = inner.width.saturating_sub(bar_w + stat_w + 2);
+            (stats, stat_w, label_w)
+        })
+        .find(|(_, _, label_w)| *label_w >= min_label)
+        .unwrap_or_else(|| {
+            let stats = topic_stats_for(2);
+            let stat_w = stats.iter().map(|s| s.chars().count()).max().unwrap_or(0) as u16;
+            let label_w = inner.width.saturating_sub(bar_w + stat_w + 2).max(1);
+            (stats, stat_w, label_w)
+        });
 
     let buf = f.buffer_mut();
-    for (slot_idx, &(done, total)) in data.iter().enumerate() {
-        let done = done.min(total);
-        let pct: u64 = if total > 0 { done * 100 / total } else { 0 };
-        let slot_x = inner.x + (slot_idx as u16) * slot;
-        let x0 = slot_x + (slot - bar_w) / 2;
-        let draw_column = |buf: &mut ratatui::buffer::Buffer, color: ratatui::style::Color, height: u16| {
-            for dy in 0..height {
-                let y = baseline - dy;
-                for dx in 0..bar_w {
-                    buf[(x0 + dx, y)].set_symbol("█").set_fg(color);
-                }
-            }
-        };
-        if total > 0 {
-            // Gray total track, with the green completed bar fully overlapping it.
-            draw_column(buf, theme::track(), plot_h);
-            let green_h = ((done * plot_h as u64 + total / 2) / total) as u16;
-            let green_h = if done > 0 { green_h.max(1).min(plot_h) } else { 0 };
-            if green_h > 0 { draw_column(buf, theme::good(), green_h); }
-        }
+    for (i, (title, category, done, total)) in topics.iter().take(upper_h as usize).enumerate() {
+        let y = upper_y + i as u16;
+        let stat = &topic_stats.0[i];
+        let stat_color = if *done > 0 { theme::good() } else { theme::muted() };
+        draw_hbar_row(
+            buf, inner.x, y, inner.width,
+            title, theme::cat_color(category),
+            topic_stats.2, bar_w, topic_stats.1,
+            *done, *total, stat, stat_color,
+        );
+    }
 
-        let pct_label = format!("{pct}%");
-        let candidates = [
-            format!("{done}/{total} {pct_label}"),
-            format!("{done}/{total}·{pct_label}"),
-            format!("{done}/{total}"),
-            pct_label.clone(),
-        ];
-        let label = candidates.iter()
-            .find(|s| s.chars().count() <= slot as usize)
-            .cloned()
-            .unwrap_or_else(|| clip_text(&pct_label, slot as usize));
-        let label_color = if total > 0 { theme::good() } else { theme::muted() };
-        draw_centered_label(buf, slot_x, slot, top_label_y, &label, label_color);
-        draw_centered_label(
-            buf, slot_x, slot, bottom_label_y, cat_labels[slot_idx],
-            theme::cat_color(CATEGORIES[slot_idx]),
+    let task_stat_w = task_rows.iter()
+        .take(lower_h as usize)
+        .map(|(_, done)| if *done { 4u16 } else { 2u16 })
+        .max()
+        .unwrap_or(0);
+    let task_label_w = inner.width.saturating_sub(bar_w + task_stat_w + 2).max(1);
+    for (i, (title, done)) in task_rows.iter().take(lower_h as usize).enumerate() {
+        let y = lower_y + i as u16;
+        if y >= inner.y + inner.height { break; }
+        let label = format!("{} {}", if *done { "✓" } else { "○" }, title);
+        let pct = if *done { 100 } else { 0 };
+        let stat = format!("{pct}%");
+        let stat_color = if *done { theme::good() } else { theme::muted() };
+        draw_hbar_row(
+            buf, inner.x, y, inner.width,
+            &label, theme::text(),
+            task_label_w, bar_w, task_stat_w,
+            *done as u64, 1,
+            &stat, stat_color,
         );
     }
 }
 
-/// Daily focused-minutes gauge: a donut whose ring fills across the 24-hour day.
-const FOCUS_DAY_MINUTES: i64 = 24 * 60;
+/// Daily focus gauge: a donut whose ring fills across the 24-hour day.
+const FOCUS_DAY_SECONDS: i64 = 24 * 3600;
+
+fn format_focus_hours(total_seconds: i64) -> String {
+    let hours = total_seconds.max(0) as f64 / 3600.0;
+    format!("{hours:.1}h")
+}
 
 fn draw_focus_donut(f: &mut Frame, area: Rect, total_seconds: i64) {
-    let block = chart_block(" Focused minutes ", theme::accent());
+    let block = chart_block(" Focus hours ", theme::accent());
     f.render_widget(block.clone(), area);
     let inner = block.inner(area);
     if inner.height == 0 || inner.width < 4 { return; }
 
-    let minutes = total_seconds.max(0) / 60;
-    let pct = (minutes * 100 + FOCUS_DAY_MINUTES / 2) / FOCUS_DAY_MINUTES;
-    let progress = (minutes as f64 / FOCUS_DAY_MINUTES as f64).clamp(0.0, 1.0);
+    let seconds = total_seconds.max(0);
+    let hours = format_focus_hours(seconds);
+    let pct = (seconds * 100 + FOCUS_DAY_SECONDS / 2) / FOCUS_DAY_SECONDS;
+    let progress = (seconds as f64 / FOCUS_DAY_SECONDS as f64).clamp(0.0, 1.0);
     let candidates = [
-        format!("● {minutes}m / 24h · {pct}%"),
-        format!("● {minutes}m · {pct}%"),
-        format!("{minutes}m · {pct}%"),
-        format!("{minutes}m"),
+        format!("● {hours} / 24h · {pct}%"),
+        format!("● {hours}/24h · {pct}%"),
+        format!("● {hours} · {pct}%"),
+        format!("{hours} · {pct}%"),
+        format!("{hours}"),
     ];
     let label = candidates.iter()
         .find(|s| s.chars().count() <= inner.width as usize)
         .cloned()
-        .unwrap_or_else(|| clip_text(&format!("{minutes}m"), inner.width as usize));
+        .unwrap_or_else(|| clip_text(&format!("{hours}"), inner.width as usize));
 
     let rows = Layout::default().direction(Direction::Vertical)
         .constraints([Constraint::Length(1), Constraint::Min(1)]).split(inner);
@@ -472,30 +566,45 @@ fn draw_donut(f: &mut Frame, area: Rect, app: &App) {
     if inner.height < 2 || inner.width < 8 { return; }
 
     let vals: Vec<(String, i64, ratatui::style::Color)> = app.dashboard.category_stats.iter()
-        .map(|c| (c.category.clone(), c.open_items, theme::cat_color(&c.category)))
+        .map(|c| (c.category.clone(), c.open_topics, theme::cat_color(&c.category)))
         .collect();
+    let total: i64 = vals.iter().map(|(_, v, _)| *v).sum();
+    let pct_of = |v: i64| -> u64 {
+        if total > 0 {
+            ((v.max(0) as u64) * 100 + (total as u64) / 2) / total as u64
+        } else {
+            0
+        }
+    };
 
-    // Legend sits horizontally along the top, using the longest labels that fit.
+    // Legend sits horizontally along the top with category + share percentage.
     // Category order matches repo::CATEGORIES.
-    let modes: [(&[&str; 3], &str, bool); 4] = [
-        (&["Theory", "Tech", "Soft"], "  ", true),
-        (&["Theory", "Tech", "Soft"], " ", false),
-        (&["Theo", "Tech", "Soft"], " ", false),
-        (&["Th", "Te", "So"], " ", false),
+    let modes: [(&[&str; 3], &str, bool, bool); 5] = [
+        (&["Theory", "Tech", "Soft"], "  ", true, true),
+        (&["Theory", "Tech", "Soft"], " ", false, true),
+        (&["Theo", "Tech", "Soft"], " ", false, true),
+        (&["Th", "Te", "So"], " ", false, true),
+        (&["Th", "Te", "So"], " ", false, false),
     ];
-    let build_items = |labels: &[&str; 3], spaced: bool| -> Vec<String> {
+    let build_items = |labels: &[&str; 3], dot_space: bool, pct_space: bool| -> Vec<String> {
         vals.iter().enumerate().map(|(i, (_, v, _))| {
-            if spaced { format!("● {} {}", labels[i], v) } else { format!("●{}{}", labels[i], v) }
+            let dot = if dot_space { "● " } else { "●" };
+            let pct = if pct_space {
+                format!(" {}%", pct_of(*v))
+            } else {
+                format!("{}%", pct_of(*v))
+            };
+            format!("{dot}{}{}", labels[i], pct)
         }).collect()
     };
     let (items, sep) = modes.iter()
-        .map(|(labels, sep, spaced)| (build_items(labels, *spaced), *sep))
+        .map(|(labels, sep, dot_space, pct_space)| (build_items(labels, *dot_space, *pct_space), *sep))
         .find(|(items, sep)| {
             let width: usize = items.iter().map(|s| s.chars().count()).sum::<usize>()
                 + sep.chars().count() * items.len().saturating_sub(1);
             width <= inner.width as usize
         })
-        .unwrap_or_else(|| (build_items(&["Th", "Te", "So"], false), " "));
+        .unwrap_or_else(|| (build_items(&["Th", "Te", "So"], false, false), " "));
 
     // Greedy wrap into centered lines if even the shortest legend is too wide.
     let sep_w = sep.chars().count();
@@ -527,7 +636,6 @@ fn draw_donut(f: &mut Frame, area: Rect, app: &App) {
 
     let pie = rows[1];
     if pie.height < 1 || pie.width < 4 { return; }
-    let total: i64 = vals.iter().map(|(_, v, _)| *v).sum();
     let w = pie.width as f64;
     let h = (pie.height * 2) as f64;
     let cx = (w - 1.0) / 2.0;
@@ -862,21 +970,14 @@ fn draw_charts(f: &mut Frame, app: &mut App, hits: &mut Hitboxes, area: Rect) {
         .constraints([Constraint::Length(top_h), Constraint::Min(3)]).split(area);
 
     let top_constraints = if rows[0].width >= 70 {
-        [Constraint::Ratio(3, 8), Constraint::Ratio(5, 16), Constraint::Ratio(5, 16)]
+        [Constraint::Ratio(7, 16), Constraint::Ratio(4, 16), Constraint::Ratio(5, 16)]
     } else {
         [Constraint::Ratio(1, 3); 3]
     };
     let top = Layout::default().direction(Direction::Horizontal)
         .constraints(top_constraints).split(rows[0]);
     if app.range == RangeKind::Daily {
-        let mut per_cat = [(0u64, 0u64); 3];
-        for (i, cat) in CATEGORIES.iter().enumerate() {
-            let total = app.dashboard.today_tasks.iter().filter(|t| t.category == *cat).count() as u64;
-            let done = app.dashboard.today_tasks.iter()
-                .filter(|t| t.category == *cat && t.status == "completed").count() as u64;
-            per_cat[i] = (done, total);
-        }
-        draw_daily_completions(f, top[0], &per_cat);
+        draw_daily_completions(f, top[0], &app.dashboard.today_tasks);
         draw_focus_donut(f, top[1], app.dashboard.total_seconds);
     } else {
         let max_bars = top[0].height.saturating_sub(2).min(8).max(1) as usize;
@@ -884,8 +985,8 @@ fn draw_charts(f: &mut Frame, app: &mut App, hits: &mut Hitboxes, area: Rect) {
             .map(|(l, v)| (short_label(&l), v.max(0) as u64)).collect();
         vertical_bars(f, top[0], " Completions ", &comp, theme::good());
         let time: Vec<(String, u64)> = bucket_series(&app.dashboard.series, max_bars).into_iter()
-            .map(|(l, v)| (short_label(&l), (v / 60).max(0) as u64)).collect();
-        vertical_bars(f, top[1], " Focused minutes ", &time, theme::accent());
+            .map(|(l, v)| (short_label(&l), ((v.max(0) as f64) / 3600.0).round() as u64)).collect();
+        vertical_bars(f, top[1], " Focus hours ", &time, theme::accent());
     }
     draw_donut(f, top[2], app);
 
