@@ -35,6 +35,7 @@ pub struct Task {
 #[derive(Clone, Debug, Default)]
 pub struct DashboardStats {
     pub total_seconds: i64,
+    pub today_seconds: i64,
     pub tasks_scheduled: i64,
     pub completed_scheduled: i64,
     pub completions_in_range: i64,
@@ -277,18 +278,24 @@ impl<'a> Repo<'a> {
     // ---------- dashboard ----------
     pub fn dashboard_stats(&self, start: NaiveDate, end: NaiveDate) -> Result<DashboardStats> {
         let today = today();
+        let td = today.format("%Y-%m-%d").to_string();
         let (s,e) = (start.format("%Y-%m-%d").to_string(), end.format("%Y-%m-%d").to_string());
 
-        // ONE UNION ALL query for daily usage + daily completions across the whole range.
+        // ONE UNION ALL query for daily usage + daily completions across the whole range,
+        // plus today's usage even when today is outside a custom range.
         let mut usage_by_day: std::collections::HashMap<String,i64> = std::collections::HashMap::new();
         let mut completions_by_day: std::collections::HashMap<String,i64> = std::collections::HashMap::new();
+        let mut today_seconds = 0i64;
         {
             let mut stmt = self.con.prepare(
-                "SELECT 'u' AS k, CAST(usage_date AS VARCHAR) AS d, total_seconds AS v                  FROM daily_usage WHERE usage_date BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)                  UNION ALL                  SELECT 'c', CAST(CAST(completed_at AS DATE) AS VARCHAR), COUNT(*)                  FROM tasks WHERE completed_at IS NOT NULL                  AND CAST(completed_at AS DATE) BETWEEN CAST(? AS DATE) AND CAST(? AS DATE) GROUP BY 2")?;
-            let rows = stmt.query_map(params![s,e,s,e], |r| Ok((r.get::<_,String>(0)?, r.get::<_,String>(1)?, r.get::<_,i64>(2)?)))?;
+                "SELECT 'u' AS k, CAST(usage_date AS VARCHAR) AS d, total_seconds AS v                  FROM daily_usage WHERE (usage_date BETWEEN CAST(? AS DATE) AND CAST(? AS DATE) OR usage_date = CAST(? AS DATE))                  UNION ALL                  SELECT 'c', CAST(CAST(completed_at AS DATE) AS VARCHAR), COUNT(*)                  FROM tasks WHERE completed_at IS NOT NULL                  AND CAST(completed_at AS DATE) BETWEEN CAST(? AS DATE) AND CAST(? AS DATE) GROUP BY 2")?;
+            let rows = stmt.query_map(params![s,e,td,s,e], |r| Ok((r.get::<_,String>(0)?, r.get::<_,String>(1)?, r.get::<_,i64>(2)?)))?;
             for r in rows {
                 let (k,d,v) = r?;
-                if k == "u" { usage_by_day.insert(d,v); } else { completions_by_day.insert(d,v); }
+                if k == "u" {
+                    if d == td { today_seconds = v; }
+                    usage_by_day.insert(d,v);
+                } else { completions_by_day.insert(d,v); }
             }
         }
         let mut series = Vec::new();
@@ -331,7 +338,6 @@ impl<'a> Repo<'a> {
         let mut overdue = Vec::new();
         let mut today_tasks = Vec::new();
         {
-            let td = today.format("%Y-%m-%d").to_string();
             let select_bucket = Self::TASK_SELECT.replace(
                 " FROM tasks tk",
                 ", CASE WHEN tk.task_date=CAST(? AS DATE) THEN 'today' ELSE 'overdue' END FROM tasks tk");
@@ -356,7 +362,7 @@ impl<'a> Repo<'a> {
             if done_days.contains(&cursor) { streak_days += 1; cursor -= Duration::days(1); } else { break; }
         }
 
-        Ok(DashboardStats { total_seconds, tasks_scheduled, completed_scheduled, completions_in_range, streak_days, overdue_count: overdue.len() as i64, series, category_stats, overdue, today_tasks })
+        Ok(DashboardStats { total_seconds, today_seconds, tasks_scheduled, completed_scheduled, completions_in_range, streak_days, overdue_count: overdue.len() as i64, series, category_stats, overdue, today_tasks })
     }
 }
 

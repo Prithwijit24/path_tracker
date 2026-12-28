@@ -201,6 +201,29 @@ mod tests {
     }
 
     #[test]
+    fn dashboard_kpi_grid_has_two_rows_and_extra_metrics() {
+        let db = temp_db();
+        let repo = Repo::new(&db.con);
+        let today = Local::now().date_naive();
+        let tid = repo.create_topic("technical", "Rust", "").unwrap();
+        let sid = repo.create_subtopic(&tid, "Ownership", "").unwrap();
+        let t1 = repo.create_task(&sid, "Read", today, "").unwrap();
+        repo.create_task(&sid, "Practice", today, "").unwrap();
+        repo.set_task_completed(&t1, true).unwrap();
+        repo.add_usage(today, 3600).unwrap();
+        let mut app = App::new(&db).unwrap();
+        for (w, h) in [(100, 30), (80, 24)] {
+            let (text, _) = render(&mut app, w, h);
+            for label in ["Focus", "Done %", "Tasks", "Streak", "Overdue", "Today", "Avg/day", "Done", "Pending", "Active"] {
+                assert!(text.contains(label), "KPI '{label}' missing at {w}x{h}");
+            }
+            assert!(text.contains("01:00:00"), "today focus KPI value missing at {w}x{h}");
+            assert!(text.contains("50%"), "done percentage KPI missing at {w}x{h}");
+            assert!(text.contains("1/7"), "active days KPI missing at {w}x{h}");
+        }
+    }
+
+    #[test]
     fn modal_text_fields_show_visible_cursor() {
         use ratatui::backend::Backend;
         let db = temp_db();
@@ -272,6 +295,7 @@ mod tests {
         assert!(started.elapsed() < std::time::Duration::from_millis(1000),
             "yearly dashboard_stats took {:?}; range aggregates must stay fast", started.elapsed());
         assert_eq!(stats.total_seconds, 3600);
+        assert_eq!(stats.today_seconds, 3600);
         assert_eq!(stats.completed_scheduled, 1);
         assert_eq!(stats.series.len(), (e - s).num_days() as usize + 1);
         let buckets = repo::bucket_series(&stats.series, 10);

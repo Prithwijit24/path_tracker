@@ -187,11 +187,17 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
 }
 
 // ---------- dashboard ----------
+fn format_short_duration(total: i64) -> String {
+    let total = total.max(0);
+    let h = total / 3600;
+    let m = (total % 3600) / 60;
+    if h > 0 { format!("{h}h {m:02}m") } else { format!("{m}m") }
+}
+
 fn draw_dashboard(f: &mut Frame, app: &App, hits: &mut Hitboxes, area: Rect) {
-    // Slim header: range tabs + date line (1 row each) and a 2-row KPI strip,
-    // leaving almost the entire body to the charts.
+    // Slim header (range tabs + date), two rows of bordered KPI cards, then charts.
     let rows = Layout::default().direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Length(1), Constraint::Length(2), Constraint::Min(8)])
+        .constraints([Constraint::Length(1), Constraint::Length(1), Constraint::Length(6), Constraint::Min(8)])
         .split(area);
 
     let cols = Layout::default().direction(Direction::Horizontal)
@@ -213,20 +219,40 @@ fn draw_dashboard(f: &mut Frame, app: &App, hits: &mut Hitboxes, area: Rect) {
 
     let k = &app.dashboard;
     let pct = if k.tasks_scheduled > 0 { (k.completed_scheduled * 100) / k.tasks_scheduled } else { 0 };
+    let pending = (k.tasks_scheduled - k.completed_scheduled).max(0);
+    let days = k.series.len().max(1) as i64;
+    let avg_seconds = k.total_seconds / days;
+    let active_days = k.series.iter().filter(|p| p.seconds > 0 || p.completed > 0).count();
+    // First row: range overview. Second row: today, consistency and workload.
     let cards = [
-        ("Focus", format_hms(k.total_seconds), theme::accent()),
-        ("Done %", format!("{pct}%"), theme::good()),
-        ("Tasks", k.completions_in_range.to_string(), theme::text()),
-        ("Streak", format!("{}d", k.streak_days), theme::warn()),
-        ("Overdue", k.overdue_count.to_string(), theme::bad()),
+        [
+            ("Focus", format_hms(k.total_seconds), theme::accent()),
+            ("Done %", format!("{pct}%"), theme::good()),
+            ("Tasks", k.tasks_scheduled.to_string(), theme::text()),
+            ("Streak", format!("{}d", k.streak_days), theme::warn()),
+            ("Overdue", k.overdue_count.to_string(), theme::bad()),
+        ],
+        [
+            ("Today", format_hms(k.today_seconds), theme::good()),
+            ("Avg/day", format_short_duration(avg_seconds), theme::accent()),
+            ("Done", k.completions_in_range.to_string(), theme::good()),
+            ("Pending", pending.to_string(), theme::warn()),
+            ("Active", format!("{active_days}/{days}"), theme::cat_color("theoretical")),
+        ],
     ];
-    let kpis = Layout::default().direction(Direction::Horizontal)
-        .constraints([Constraint::Ratio(1, 5); 5]).split(rows[2]);
-    for (i, (label, val, color)) in cards.iter().enumerate() {
-        f.render_widget(Paragraph::new(vec![
-            Line::from(Span::styled(format!(" {label}"), Style::default().fg(theme::muted()))),
-            Line::from(Span::styled(format!(" {val}"), Style::default().fg(*color).add_modifier(Modifier::BOLD))),
-        ]).style(theme::surface()), kpis[i]);
+    let kpi_rows = Layout::default().direction(Direction::Vertical)
+        .constraints([Constraint::Length(3), Constraint::Length(3)]).split(rows[2]);
+    for (row_idx, row_cards) in cards.iter().enumerate() {
+        let cols = Layout::default().direction(Direction::Horizontal)
+            .constraints([Constraint::Ratio(1, 5); 5]).split(kpi_rows[row_idx]);
+        for (i, (label, val, color)) in row_cards.iter().enumerate() {
+            let block = Block::default().borders(Borders::ALL)
+                .border_style(Style::default().fg(theme::border_soft()))
+                .style(theme::surface())
+                .title(Span::styled(format!(" {label}"), Style::default().fg(*color).add_modifier(Modifier::BOLD)));
+            f.render_widget(Paragraph::new(Span::styled(val.clone(), Style::default().fg(*color).add_modifier(Modifier::BOLD)))
+                .alignment(Alignment::Center).block(block), cols[i]);
+        }
     }
 
     draw_charts(f, app, rows[3]);
@@ -354,6 +380,42 @@ fn draw_weekday_panel(f: &mut Frame, area: Rect, app: &App) {
 }
 
 fn draw_compact_lists(f: &mut Frame, area: Rect, app: &App) {
+    if area.height < 8 {
+        // Short dashboards: keep both today and overdue readable in one box.
+        let block = chart_block(" Today / Late ", theme::cat_color("technical"));
+        f.render_widget(block.clone(), area);
+        let inner = block.inner(area);
+        let max_rows = inner.height as usize;
+        let today = &app.dashboard.today_tasks;
+        let overdue = &app.dashboard.overdue;
+        let reserve_overdue = if overdue.is_empty() { 0 } else { 1 };
+        let today_rows = today.len().min(max_rows.saturating_sub(reserve_overdue));
+        let overdue_rows = overdue.len().min(max_rows.saturating_sub(today_rows));
+        let mut lines = Vec::new();
+        for t in today.iter().take(today_rows) {
+            let (mark, color) = if t.status == "completed" { ("✓ ", theme::good()) } else { ("○ ", theme::muted()) };
+            let title: String = t.title.chars().take(inner.width.saturating_sub(2) as usize).collect();
+            lines.push(Line::from(vec![
+                Span::styled(mark, Style::default().fg(color)),
+                Span::styled(title, Style::default().fg(theme::text())),
+            ]));
+        }
+        for t in overdue.iter().take(overdue_rows) {
+            let suffix = if inner.width >= 18 { format!(" {}", t.task_date.format("%d %b")) } else { String::new() };
+            let avail = (inner.width as usize).saturating_sub(2 + suffix.len());
+            let title: String = t.title.chars().take(avail).collect();
+            lines.push(Line::from(vec![
+                Span::styled("! ", Style::default().fg(theme::bad()).add_modifier(Modifier::BOLD)),
+                Span::styled(title, Style::default().fg(theme::text())),
+                Span::styled(suffix, Style::default().fg(theme::muted())),
+            ]));
+        }
+        if lines.is_empty() {
+            lines.push(Line::from(Span::styled("Nothing due today.", Style::default().fg(theme::good()))));
+        }
+        f.render_widget(Paragraph::new(lines), inner);
+        return;
+    }
     let rows = Layout::default().direction(Direction::Vertical)
         .constraints([Constraint::Ratio(1, 2), Constraint::Ratio(1, 2)]).split(area);
     let mut today = Vec::new();
@@ -391,7 +453,7 @@ fn draw_charts(f: &mut Frame, app: &App, area: Rect) {
 
     let top = Layout::default().direction(Direction::Horizontal)
         .constraints([Constraint::Ratio(1, 2), Constraint::Ratio(1, 2)]).split(rows[0]);
-    let max_bars = top[0].height.saturating_sub(4).min(8).max(1) as usize;
+    let max_bars = top[0].height.saturating_sub(2).min(8).max(1) as usize;
     let comp: Vec<(String, u64)> = bucket_completions(&app.dashboard.series, max_bars).into_iter()
         .map(|(l, v)| (short_label(&l), v.max(0) as u64)).collect();
     vertical_bars(f, top[0], " Completions ", &comp, theme::good());

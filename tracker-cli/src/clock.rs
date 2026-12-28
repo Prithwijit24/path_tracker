@@ -105,7 +105,7 @@ pub fn draw_clock(f: &mut Frame, area: Rect, tracker: &UsageTracker) {
     let inner = block.inner(area);
     let rows = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Min(7), Constraint::Length(1), Constraint::Length(1), Constraint::Length(1)])
+        .constraints([Constraint::Min(4), Constraint::Length(1), Constraint::Length(1), Constraint::Length(1)])
         .split(inner);
 
     if rows[0].height >= 4 && rows[0].width >= 10 {
