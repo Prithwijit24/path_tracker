@@ -218,11 +218,9 @@ mod tests {
         repo.create_task(&so_s, "Draft", today - chrono::Duration::days(1), "").unwrap();
         repo.add_usage(today, 3600).unwrap();
         let mut app = App::new(&db).unwrap();
-        // Wide + tall: overview rows still present and category rows visible.
+
         let (text, _) = render(&mut app, 120, 40);
-        for label in ["Focus", "Done %", "Tasks", "Streak", "Overdue", "Today", "Avg/day", "Done", "Pending", "Active"] {
-            assert!(text.contains(label), "overview KPI '{label}' missing at 120x40:\n{text}");
-        }
+        // Only the 3 category KPI rows remain.
         for label in ["Theoretical", "Technical", "Soft Skills"] {
             assert!(text.contains(label), "category row '{label}' missing at 120x40:\n{text}");
         }
@@ -230,15 +228,12 @@ mod tests {
             assert!(text.contains(label), "category KPI '{label}' missing at 120x40:\n{text}");
         }
         let tl = text.to_lowercase();
-        assert!(tl.contains("focus"), "category KPI 'Focus Hours' missing at 120x40:\n{text}");
-        let tl = text.to_lowercase();
+        assert!(tl.contains("subtopic"), "category KPI 'Subtopics' missing at 120x40:\n{text}");
         assert!(tl.contains("tasks") && tl.contains("open"), "category KPI 'Open tasks' missing at 120x40:\n{text}");
-        assert!(text.to_lowercase().contains("subtopic"), "category KPI 'Subtopics' missing at 120x40:\n{text}");
-        // Values are shown as counts; titles already indicate "(open)".
-        assert!(text.contains("Theoretical") && text.contains("Technical") && text.contains("Soft Skills"));
-        assert!(text.contains("01:00:00"), "today focus KPI value missing at 120x40:\n{text}");
-        assert!(text.contains("25%"), "done percentage KPI missing at 120x40:\n{text}");
-        assert!(text.contains("1/7"), "active days KPI missing at 120x40:\n{text}");
+        assert!(tl.contains("focus"), "category KPI 'Focus hours' missing at 120x40:\n{text}");
+        for stale in ["Done %", "Avg/day", "Streak", " 1/7 ", "Pending"] {
+            assert!(!text.contains(stale), "stale overview KPI '{stale}' should be removed:\n{text}");
+        }
 
         // Weekly/monthly focus uses average aggregator.
         app.handle_key(&db, crossterm::event::KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE));

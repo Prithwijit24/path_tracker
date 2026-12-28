@@ -10,7 +10,7 @@ use ratatui::symbols;
 use ratatui::Frame;
 
 use crate::app::{App, DashPane, DetailFocus, Hitboxes, Modal, ModalAction, Page, RangeKind};
-use crate::clock::{draw_clock, format_hms};
+use crate::clock::draw_clock;
 use crate::repo::{bucket_completions, bucket_series, category_label, Task, CATEGORIES};
 use crate::theme;
 
@@ -189,13 +189,6 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
 }
 
 // ---------- dashboard ----------
-fn format_short_duration(total: i64) -> String {
-    let total = total.max(0);
-    let h = total / 3600;
-    let m = (total % 3600) / 60;
-    if h > 0 { format!("{h}h {m:02}m") } else { format!("{m}m") }
-}
-
 fn draw_kpi_card(
     f: &mut Frame,
     rect: Rect,
@@ -310,13 +303,9 @@ fn draw_category_kpi_row(
 }
 
 fn draw_dashboard(f: &mut Frame, app: &mut App, hits: &mut Hitboxes, area: Rect) {
-    // Slim header (range tabs + date), KPI cards, then charts. Tall terminals
-    // show the two overview rows plus the three per-category rows; short
-    // terminals keep the per-category rows (compact when needed) so charts and
-    // category panes stay usable.
-    let show_overview = area.height >= 30;
-    let compact_cat_rows = !show_overview && area.height < 26;
-    let kpi_h = if show_overview { 15 } else if compact_cat_rows { 3 } else { 9 };
+    // Slim header (range tabs + date), 3 per-category KPI rows, then charts.
+    let compact_cat_rows = area.height < 26;
+    let kpi_h = if compact_cat_rows { 3 } else { 9 };
     let rows = Layout::default().direction(Direction::Vertical)
         .constraints([Constraint::Length(1), Constraint::Length(kpi_h), Constraint::Min(4)])
         .split(area);
@@ -346,55 +335,17 @@ fn draw_dashboard(f: &mut Frame, app: &mut App, hits: &mut Hitboxes, area: Rect)
     f.render_widget(Paragraph::new(Span::styled(range_text, Style::default().fg(theme::muted())))
         .alignment(Alignment::Right), header[1]);
 
-    let k = &app.dashboard;
-    let pct = if k.tasks_scheduled > 0 { (k.completed_scheduled * 100) / k.tasks_scheduled } else { 0 };
-    let pending = (k.tasks_scheduled - k.completed_scheduled).max(0);
-    let days = k.series.len().max(1) as i64;
-    let avg_seconds = k.total_seconds / days;
-    let active_days = k.series.iter().filter(|p| p.seconds > 0 || p.completed > 0).count();
-    // First row: range overview. Second row: today, consistency and workload.
-    let cards = [
-        [
-            ("Focus", format_hms(k.total_seconds), theme::accent()),
-            ("Done %", format!("{pct}%"), theme::good()),
-            ("Tasks", k.tasks_scheduled.to_string(), theme::text()),
-            ("Streak", format!("{}d", k.streak_days), theme::warn()),
-            ("Overdue", k.overdue_count.to_string(), theme::bad()),
-        ],
-        [
-            ("Today", format_hms(k.today_seconds), theme::good()),
-            ("Avg/day", format_short_duration(avg_seconds), theme::accent()),
-            ("Done", k.completions_in_range.to_string(), theme::good()),
-            ("Pending", pending.to_string(), theme::warn()),
-            ("Active", format!("{active_days}/{days}"), theme::cat_color("theoretical")),
-        ],
-    ];
     let cat_row_h = if compact_cat_rows { 1 } else { 3 };
-    let kpi_rows = if show_overview {
-        Layout::default().direction(Direction::Vertical)
-            .constraints([Constraint::Length(3); 5]).split(rows[1]).to_vec()
-    } else {
-        Layout::default().direction(Direction::Vertical)
-            .constraints([Constraint::Length(cat_row_h); 3]).split(rows[1]).to_vec()
-    };
-    if show_overview {
-        for (row_idx, row_cards) in cards.iter().enumerate() {
-            let cols = Layout::default().direction(Direction::Horizontal)
-                .constraints([Constraint::Ratio(1, 5); 5]).split(kpi_rows[row_idx]);
-            for (i, (label, val, color)) in row_cards.iter().enumerate() {
-                draw_kpi_card(f, cols[i], label, val, *color, *color);
-            }
-        }
-    }
+    let kpi_rows = Layout::default().direction(Direction::Vertical)
+        .constraints([Constraint::Length(cat_row_h); 3]).split(rows[1]).to_vec();
+
     let focus_total = app.dashboard.total_seconds;
     let range_days = app.dashboard.series.len().max(1) as i64;
     let range = app.range;
-    let cat_offset = if show_overview { 2 } else { 0 };
     for (cat_idx, cat) in CATEGORIES.iter().enumerate() {
         let stat = app.dashboard.category_stats.iter()
             .find(|s| s.category == *cat).cloned().unwrap_or_default();
-        let row = kpi_rows[cat_offset + cat_idx];
-        // Value width inside a card drives whether the avg suffix can use "h/day".
+        let row = kpi_rows[cat_idx];
         let label_w = if row.width >= 64 { 12u16 } else { 6u16 };
         let card_w = row.width.saturating_sub(label_w) / 5;
         let focus_value = format_focus_hours_value_days(
