@@ -169,12 +169,12 @@ fn draw_tabs(f: &mut Frame, app: &App, hits: &mut Hitboxes, area: Rect) {
     f.render_widget(block.clone(), area);
     let inner = block.inner(area);
     let cols = Layout::default().direction(Direction::Horizontal)
-        .constraints([Constraint::Ratio(1, 2); 2]).split(inner);
+        .constraints([Constraint::Ratio(1, 1); 2]).split(inner);
     for (i, page) in Page::ALL.iter().enumerate() {
         hits.tabs.push((cols[i], *page));
         let active = app.page == *page || (*page == Page::Board && app.page == Page::Detail);
         let style = if active { theme::active_pill() } else { theme::inactive_pill() };
-        let label = format!(" {}  {}", page.label(), page.key_hint());
+        let label = format!(" {}   {}\n", page.label(), page.key_hint());
         f.render_widget(Paragraph::new(label).style(style).alignment(Alignment::Center), cols[i]);
     }
 }
@@ -319,7 +319,7 @@ fn draw_dashboard(f: &mut Frame, app: &mut App, hits: &mut Hitboxes, area: Rect)
         hits.range_tabs.push((rect, *rk));
         let active = app.range == *rk;
         let label = rk.label();
-        let text = if rect.width as usize >= label.len() + 2 { format!(" {label} ") } else { label.to_string() };
+        let text = if rect.width as usize >= label.len() + 4 { format!("  {label}  ") } else { label.to_string() };
         let style = if active { theme::active_pill() } else { theme::inactive_pill() };
         f.render_widget(Paragraph::new(text).style(style).alignment(Alignment::Center), rect);
     }
@@ -336,8 +336,21 @@ fn draw_dashboard(f: &mut Frame, app: &mut App, hits: &mut Hitboxes, area: Rect)
         .alignment(Alignment::Right), header[1]);
 
     let cat_row_h = if compact_cat_rows { 1 } else { 3 };
-    let kpi_rows = Layout::default().direction(Direction::Vertical)
-        .constraints([Constraint::Length(cat_row_h); 3]).split(rows[1]).to_vec();
+    let kpi_rows: Vec<Rect> = if compact_cat_rows {
+        Layout::default().direction(Direction::Vertical)
+            .constraints([Constraint::Length(cat_row_h); 3]).split(rows[1]).to_vec()
+    } else {
+        // 3 KPI rows with breathing-space gaps between them
+        let layout = Layout::default().direction(Direction::Vertical)
+            .constraints([
+                Constraint::Length(cat_row_h),
+                Constraint::Length(1),
+                Constraint::Length(cat_row_h),
+                Constraint::Length(1),
+                Constraint::Length(cat_row_h),
+            ]).split(rows[1]);
+        vec![layout[0], layout[2], layout[4]]
+    };
 
     let focus_total = app.dashboard.total_seconds;
     let range_days = app.dashboard.series.len().max(1) as i64;
