@@ -406,39 +406,40 @@ mod tests {
     }
 
     #[test]
-    fn category_share_counts_completions_in_selected_range() {
+    fn category_share_counts_open_items_across_board() {
         let db = temp_db();
         let repo = Repo::new(&db.con);
         let today = Local::now().date_naive();
         let theory = repo.create_topic("theoretical", "Theory", "").unwrap();
         let ts = repo.create_subtopic(&theory, "Core", "").unwrap();
-        let t = repo.create_task(&ts, "Today done", today, "").unwrap();
-        repo.set_task_completed(&t, true).unwrap();
+        repo.create_task(&ts, "Open today", today, "").unwrap();
+        let done = repo.create_task(&ts, "Done task", today, "").unwrap();
+        repo.set_task_completed(&done, true).unwrap();
         let tech = repo.create_topic("technical", "Rust", "").unwrap();
         let rs = repo.create_subtopic(&tech, "Core", "").unwrap();
-        for days in [3, 2] {
-            let late = repo.create_task(&rs, "Late but done today", today - chrono::Duration::days(days), "").unwrap();
-            repo.set_task_completed(&late, true).unwrap();
-        }
+        repo.create_task(&rs, "Open overdue", today - chrono::Duration::days(3), "").unwrap();
+        repo.create_task(&rs, "Open future", today + chrono::Duration::days(5), "").unwrap();
         let soft = repo.create_topic("soft_skills", "Comms", "").unwrap();
         let ss = repo.create_subtopic(&soft, "Core", "").unwrap();
-        repo.create_task(&ss, "Still pending", today, "").unwrap();
+        repo.create_task(&ss, "Open today", today, "").unwrap();
 
-        let (s, e) = range_bounds("daily", None, None, today).unwrap();
-        let stats = repo.dashboard_stats(s, e).unwrap();
-        let completions = |cat: &str| stats.category_stats.iter()
-            .find(|c| c.category == cat).unwrap().completions;
-        assert_eq!(completions("theoretical"), 1);
-        assert_eq!(completions("technical"), 2,
-            "tasks completed today must count in today's category share even if due earlier");
-        assert_eq!(completions("soft_skills"), 0);
-        assert_eq!(stats.completed_scheduled, 1, "only tasks due today count as scheduled done");
+        let open_items = |stats: &repo::DashboardStats, cat: &str| stats.category_stats.iter()
+            .find(|c| c.category == cat).unwrap().open_items;
+        for range in ["daily", "yearly"] {
+            let (s, e) = range_bounds(range, None, None, today).unwrap();
+            let stats = repo.dashboard_stats(s, e).unwrap();
+            assert_eq!(open_items(&stats, "theoretical"), 1);
+            assert_eq!(open_items(&stats, "technical"), 2,
+                "open items include pending tasks from every date, not just the selected range");
+            assert_eq!(open_items(&stats, "soft_skills"), 1);
+        }
 
         let mut app = App::new(&db).unwrap();
         app.handle_key(&db, crossterm::event::KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE));
         let (text, _) = render(&mut app, 100, 30);
-        assert!(text.contains("Tech2") && text.contains("Soft0"),
-            "category share legend must show completion counts in range:\n{text}");
+        assert!((text.contains("Tech2") || text.contains("Te2"))
+                && (text.contains("Soft1") || text.contains("So1")),
+            "category share legend must show open item counts:\n{text}");
     }
 
     #[test]
@@ -462,16 +463,23 @@ mod tests {
     }
 
     #[test]
-    fn daily_charts_overlap_completion_bars_and_show_focus_donut() {
+    fn daily_charts_show_three_category_bars_and_24h_focus_donut() {
         let db = temp_db();
         let repo = Repo::new(&db.con);
         let today = Local::now().date_naive();
-        let tid = repo.create_topic("theoretical", "Algorithms", "").unwrap();
-        let sid = repo.create_subtopic(&tid, "Sorting", "").unwrap();
-        let done = repo.create_task(&sid, "Merge sort", today, "").unwrap();
+        let theory = repo.create_topic("theoretical", "Algorithms", "").unwrap();
+        let ts = repo.create_subtopic(&theory, "Sorting", "").unwrap();
+        let done = repo.create_task(&ts, "Merge sort", today, "").unwrap();
         repo.set_task_completed(&done, true).unwrap();
-        repo.create_task(&sid, "Quick sort", today, "").unwrap();
-        repo.add_usage(today, 3600).unwrap();
+        repo.create_task(&ts, "Quick sort", today, "").unwrap();
+        let tech = repo.create_topic("technical", "Rust", "").unwrap();
+        let rs = repo.create_subtopic(&tech, "Ownership", "").unwrap();
+        repo.create_task(&rs, "Borrow rules", today, "").unwrap();
+        let soft = repo.create_topic("soft_skills", "Comms", "").unwrap();
+        let ss = repo.create_subtopic(&soft, "Listening", "").unwrap();
+        let listen = repo.create_task(&ss, "Practice", today, "").unwrap();
+        repo.set_task_completed(&listen, true).unwrap();
+        repo.add_usage(today, 21600).unwrap(); // 360 min = 25% of the 24h day
 
         let mut app = App::new(&db).unwrap();
         app.handle_key(&db, crossterm::event::KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE));
@@ -485,27 +493,36 @@ mod tests {
         let comp_row = lines.iter().position(|l| l.contains("┌ Completions"))
             .unwrap_or_else(|| panic!("Completions panel missing in daily view:\n{text}"));
         let labels_row = lines.get(comp_row + 1).unwrap_or(&"");
-        assert!(labels_row.contains("1/2") && labels_row.contains("50%"),
-            "daily completion bars should show completed/total and percentage: {labels_row:?}\n{text}");
+        assert!(labels_row.contains("1/2 50%") && labels_row.contains("0/1 0%")
+                && labels_row.contains("1/1 100%"),
+            "each category bar should label done/total with its percentage: {labels_row:?}\n{text}");
         assert!(lines.iter().skip(comp_row + 1).take(6)
-                .any(|l| l.contains("Due today") && l.contains("Percent")),
-            "daily completion bars should be labelled Due today / Percent:\n{text}");
-        assert!(text.contains("60m / 120m · 50%"),
-            "daily focused-minutes donut should show minutes, goal and percent:\n{text}");
+                .any(|l| l.contains("Theory") && l.contains("Tech") && l.contains("Soft")),
+            "daily completion bars should be labelled by category:\n{text}");
+        assert!(!lines.iter().skip(comp_row + 1).take(6).any(|l| l.contains("Percent")),
+            "the second percentage bar must be removed:\n{text}");
+        assert!(text.contains("360m / 24h · 25%"),
+            "daily focused-minutes donut should use the full 24h day and show percent:\n{text}");
 
-        // Both daily bars draw the gray track and the green fill in the same columns.
+        // Three category bars: gray track plus green completed overlay in the same columns.
         let track = crate::theme::track();
         let good = crate::theme::good();
         let mut overlapped_cols = 0;
+        let mut bar_runs = 0;
+        let mut in_run = false;
         for x in 0..100 {
             let has_track = (0..30).any(|y| buf[(x, y)].symbol() == "█" && buf[(x, y)].fg == track);
             let has_good = (0..30).any(|y| buf[(x, y)].symbol() == "█" && buf[(x, y)].fg == good);
             if has_track && has_good { overlapped_cols += 1; }
+            let is_bar = has_track || has_good;
+            if is_bar && !in_run { bar_runs += 1; }
+            in_run = is_bar;
         }
+        assert_eq!(bar_runs, 3, "daily completions must draw one bar per category");
         assert!(overlapped_cols >= 2,
             "gray task bar and green completed bar must overlap in the same columns");
 
-        // The focused-minutes gauge draws a filled braille arc (50% of the ring).
+        // The focused-minutes gauge draws a filled braille arc (25% of the 24h ring).
         let accent = crate::theme::accent();
         let has_focus_arc = (0..30).any(|y| (0..100).any(|x| {
             let cell = &buf[(x, y)];
@@ -523,8 +540,7 @@ mod tests {
         for (cat, title) in [("theoretical", "Theory"), ("technical", "Rust"), ("soft_skills", "Comms")] {
             let tid = repo.create_topic(cat, title, "").unwrap();
             let sid = repo.create_subtopic(&tid, "Core", "").unwrap();
-            let task = repo.create_task(&sid, "Read", today, "").unwrap();
-            repo.set_task_completed(&task, true).unwrap();
+            repo.create_task(&sid, "Read", today, "").unwrap(); // open item -> share value 1
         }
         let mut app = App::new(&db).unwrap();
         for (w, h) in [(100u16, 30u16), (80, 24)] {

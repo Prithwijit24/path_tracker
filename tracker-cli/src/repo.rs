@@ -55,7 +55,7 @@ pub struct DashboardStats {
 #[derive(Clone, Debug)]
 pub struct DayPoint { pub date: NaiveDate, pub seconds: i64, pub completed: i64 }
 #[derive(Clone, Debug)]
-pub struct CategoryStat { pub category: String, pub completions: i64 }
+pub struct CategoryStat { pub category: String, pub open_items: i64 }
 
 pub const CATEGORIES: [&str; 3] = ["theoretical", "technical", "soft_skills"];
 pub fn category_label(cat: &str) -> &str {
@@ -323,23 +323,22 @@ impl<'a> Repo<'a> {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
 
         // One grouped query for all categories instead of 3 per category.
-        // Category share follows completions ticked inside the range (by completed date),
-        // matching the Completions chart rather than only tasks scheduled in the range.
+        // Category share reflects the current board workload: every open (pending)
+        // task in each category, regardless of due date or the selected range.
         let mut by_cat: std::collections::HashMap<String,i64> = std::collections::HashMap::new();
         {
             let mut stmt = self.con.prepare(
                 "SELECT t.category, COUNT(*)
                  FROM topics t JOIN subtopics s ON s.topic_id=t.id
                  JOIN tasks tk ON tk.subtopic_id=s.id
-                 WHERE tk.completed_at IS NOT NULL
-                   AND CAST(tk.completed_at AS DATE) BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)
+                 WHERE tk.status <> 'completed'
                  GROUP BY t.category")?;
-            let rows = stmt.query_map(params![s,e], |r| Ok((r.get::<_,String>(0)?, r.get::<_,i64>(1)?)))?;
-            for r in rows { let (c,done)=r?; by_cat.insert(c,done); }
+            let rows = stmt.query_map([], |r| Ok((r.get::<_,String>(0)?, r.get::<_,i64>(1)?)))?;
+            for r in rows { let (c,open)=r?; by_cat.insert(c,open); }
         }
         let mut category_stats = Vec::new();
         for cat in CATEGORIES {
-            category_stats.push(CategoryStat { category: cat.to_string(), completions: by_cat.get(cat).copied().unwrap_or(0) });
+            category_stats.push(CategoryStat { category: cat.to_string(), open_items: by_cat.get(cat).copied().unwrap_or(0) });
         }
 
         // ONE query fetching today's tasks and overdue tasks together.

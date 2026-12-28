@@ -331,36 +331,34 @@ fn draw_centered_label(buf: &mut ratatui::buffer::Buffer, x0: u16, width: u16, y
     }
 }
 
-/// Daily Completions chart: two overlapped bars.
-/// Left: gray = tasks due today, green overlay = completed among them.
-/// Right: the same ratio expressed as a percentage against a full gray track.
-fn draw_daily_completions(f: &mut Frame, area: Rect, scheduled: i64, completed: i64) {
+/// Daily Completions chart: one overlapped bar per category.
+/// Gray = tasks due today in that category, green overlay = completed among them;
+/// the data label shows completed/total alongside the percentage.
+fn draw_daily_completions(f: &mut Frame, area: Rect, data: &[(u64, u64); 3]) {
     let block = chart_block(" Completions ", theme::good());
     f.render_widget(block.clone(), area);
     let inner = block.inner(area);
-    if inner.height < 3 || inner.width < 4 { return; }
+    if inner.height < 3 || inner.width < 3 { return; }
 
-    let total = scheduled.max(0) as u64;
-    let done = (completed.max(0) as u64).min(total);
-    let pct: u64 = if total > 0 { done * 100 / total } else { 0 };
     let plot_h = inner.height - 2;
     let baseline = inner.y + plot_h;
     let top_label_y = inner.y;
     let bottom_label_y = inner.y + inner.height - 1;
-
-    let slot = (inner.width / 2).max(1);
+    let slot = (inner.width / 3).max(1);
     let bar_w = slot.saturating_sub(2).clamp(2, 12).min(slot);
-    let fill_rows = |value: u64, denominator: u64| -> u16 {
-        if denominator == 0 || value == 0 { return 0; }
-        let rows = ((value * plot_h as u64 + denominator / 2) / denominator) as u16;
-        rows.max(1).min(plot_h)
+    let cat_labels = if slot >= 6 {
+        ["Theory", "Tech", "Soft"]
+    } else if slot >= 4 {
+        ["Theo", "Tech", "Soft"]
+    } else {
+        ["Th", "Te", "So"]
     };
-    let green_done_h = fill_rows(done, total);
-    let green_pct_h = fill_rows(pct, 100);
 
     let buf = f.buffer_mut();
-    for slot_idx in 0..2u16 {
-        let slot_x = inner.x + slot_idx * slot;
+    for (slot_idx, &(done, total)) in data.iter().enumerate() {
+        let done = done.min(total);
+        let pct: u64 = if total > 0 { done * 100 / total } else { 0 };
+        let slot_x = inner.x + (slot_idx as u16) * slot;
         let x0 = slot_x + (slot - bar_w) / 2;
         let draw_column = |buf: &mut ratatui::buffer::Buffer, color: ratatui::style::Color, height: u16| {
             for dy in 0..height {
@@ -370,25 +368,36 @@ fn draw_daily_completions(f: &mut Frame, area: Rect, scheduled: i64, completed: 
                 }
             }
         };
-        let green_h = if slot_idx == 0 { green_done_h } else { green_pct_h };
         if total > 0 {
-            // Gray total / 100% track, with the completion bar fully overlapping it.
+            // Gray total track, with the green completed bar fully overlapping it.
             draw_column(buf, theme::track(), plot_h);
+            let green_h = ((done * plot_h as u64 + total / 2) / total) as u16;
+            let green_h = if done > 0 { green_h.max(1).min(plot_h) } else { 0 };
             if green_h > 0 { draw_column(buf, theme::good(), green_h); }
         }
-    }
 
-    let label_color = if total > 0 { theme::good() } else { theme::muted() };
-    draw_centered_label(buf, inner.x, slot, top_label_y, &format!("{done}/{total}"), label_color);
-    draw_centered_label(buf, inner.x + slot, slot, top_label_y, &format!("{pct}%"), label_color);
-    let due_label = if slot >= 10 { "Due today" } else { "Due" };
-    let pct_label = if slot >= 10 { "Percent" } else { "Pct" };
-    draw_centered_label(buf, inner.x, slot, bottom_label_y, due_label, theme::muted());
-    draw_centered_label(buf, inner.x + slot, slot, bottom_label_y, pct_label, theme::muted());
+        let pct_label = format!("{pct}%");
+        let candidates = [
+            format!("{done}/{total} {pct_label}"),
+            format!("{done}/{total}·{pct_label}"),
+            format!("{done}/{total}"),
+            pct_label.clone(),
+        ];
+        let label = candidates.iter()
+            .find(|s| s.chars().count() <= slot as usize)
+            .cloned()
+            .unwrap_or_else(|| clip_text(&pct_label, slot as usize));
+        let label_color = if total > 0 { theme::good() } else { theme::muted() };
+        draw_centered_label(buf, slot_x, slot, top_label_y, &label, label_color);
+        draw_centered_label(
+            buf, slot_x, slot, bottom_label_y, cat_labels[slot_idx],
+            theme::cat_color(CATEGORIES[slot_idx]),
+        );
+    }
 }
 
-/// Daily focused-minutes gauge: a donut whose ring fills toward a 2-hour daily goal.
-const DAILY_FOCUS_GOAL_MINUTES: i64 = 120;
+/// Daily focused-minutes gauge: a donut whose ring fills across the 24-hour day.
+const FOCUS_DAY_MINUTES: i64 = 24 * 60;
 
 fn draw_focus_donut(f: &mut Frame, area: Rect, total_seconds: i64) {
     let block = chart_block(" Focused minutes ", theme::accent());
@@ -397,10 +406,10 @@ fn draw_focus_donut(f: &mut Frame, area: Rect, total_seconds: i64) {
     if inner.height == 0 || inner.width < 4 { return; }
 
     let minutes = total_seconds.max(0) / 60;
-    let pct = minutes * 100 / DAILY_FOCUS_GOAL_MINUTES;
-    let progress = (minutes as f64 / DAILY_FOCUS_GOAL_MINUTES as f64).clamp(0.0, 1.0);
+    let pct = (minutes * 100 + FOCUS_DAY_MINUTES / 2) / FOCUS_DAY_MINUTES;
+    let progress = (minutes as f64 / FOCUS_DAY_MINUTES as f64).clamp(0.0, 1.0);
     let candidates = [
-        format!("● {minutes}m / {DAILY_FOCUS_GOAL_MINUTES}m · {pct}%"),
+        format!("● {minutes}m / 24h · {pct}%"),
         format!("● {minutes}m · {pct}%"),
         format!("{minutes}m · {pct}%"),
         format!("{minutes}m"),
@@ -463,7 +472,7 @@ fn draw_donut(f: &mut Frame, area: Rect, app: &App) {
     if inner.height < 2 || inner.width < 8 { return; }
 
     let vals: Vec<(String, i64, ratatui::style::Color)> = app.dashboard.category_stats.iter()
-        .map(|c| (c.category.clone(), c.completions, theme::cat_color(&c.category)))
+        .map(|c| (c.category.clone(), c.open_items, theme::cat_color(&c.category)))
         .collect();
 
     // Legend sits horizontally along the top, using the longest labels that fit.
@@ -852,10 +861,22 @@ fn draw_charts(f: &mut Frame, app: &mut App, hits: &mut Hitboxes, area: Rect) {
     let rows = Layout::default().direction(Direction::Vertical)
         .constraints([Constraint::Length(top_h), Constraint::Min(3)]).split(area);
 
+    let top_constraints = if rows[0].width >= 70 {
+        [Constraint::Ratio(3, 8), Constraint::Ratio(5, 16), Constraint::Ratio(5, 16)]
+    } else {
+        [Constraint::Ratio(1, 3); 3]
+    };
     let top = Layout::default().direction(Direction::Horizontal)
-        .constraints([Constraint::Ratio(1, 3); 3]).split(rows[0]);
+        .constraints(top_constraints).split(rows[0]);
     if app.range == RangeKind::Daily {
-        draw_daily_completions(f, top[0], app.dashboard.tasks_scheduled, app.dashboard.completed_scheduled);
+        let mut per_cat = [(0u64, 0u64); 3];
+        for (i, cat) in CATEGORIES.iter().enumerate() {
+            let total = app.dashboard.today_tasks.iter().filter(|t| t.category == *cat).count() as u64;
+            let done = app.dashboard.today_tasks.iter()
+                .filter(|t| t.category == *cat && t.status == "completed").count() as u64;
+            per_cat[i] = (done, total);
+        }
+        draw_daily_completions(f, top[0], &per_cat);
         draw_focus_donut(f, top[1], app.dashboard.total_seconds);
     } else {
         let max_bars = top[0].height.saturating_sub(2).min(8).max(1) as usize;
