@@ -11,7 +11,7 @@ use ratatui::Frame;
 
 use crate::app::{App, DetailFocus, Hitboxes, Modal, ModalAction, Page, RangeKind};
 use crate::clock::{draw_clock, format_hms};
-use crate::repo::{bucket_completions, bucket_series, category_label, CATEGORIES};
+use crate::repo::{bucket_completions, bucket_series, category_label, Task, CATEGORIES};
 use crate::theme;
 
 pub fn draw(f: &mut Frame, app: &mut App, hits: &mut Hitboxes) {
@@ -421,36 +421,180 @@ fn draw_weekday_panel(f: &mut Frame, area: Rect, app: &App) {
     vertical_bars(f, area, " By weekday ", &data, theme::warn());
 }
 
+struct TodayTopic<'a> {
+    id: &'a str,
+    title: &'a str,
+    category: &'a str,
+    subtopics: Vec<TodaySubtopic<'a>>,
+}
+
+struct TodaySubtopic<'a> {
+    id: &'a str,
+    title: &'a str,
+    tasks: Vec<&'a Task>,
+}
+
+/// Group today's tasks into topic -> subtopic -> task, preserving first-seen order.
+fn group_today_tasks(tasks: &[Task]) -> Vec<TodayTopic<'_>> {
+    let mut topics: Vec<TodayTopic<'_>> = Vec::new();
+    for task in tasks {
+        let ti = match topics.iter().position(|t| t.id == task.topic_id) {
+            Some(i) => i,
+            None => {
+                topics.push(TodayTopic {
+                    id: &task.topic_id,
+                    title: &task.topic_title,
+                    category: &task.category,
+                    subtopics: Vec::new(),
+                });
+                topics.len() - 1
+            }
+        };
+        let subtopics = &mut topics[ti].subtopics;
+        let si = match subtopics.iter().position(|s| s.id == task.subtopic_id) {
+            Some(i) => i,
+            None => {
+                subtopics.push(TodaySubtopic {
+                    id: &task.subtopic_id,
+                    title: &task.subtopic_title,
+                    tasks: Vec::new(),
+                });
+                subtopics.len() - 1
+            }
+        };
+        subtopics[si].tasks.push(task);
+    }
+    topics
+}
+
+fn clip_text(s: &str, max: usize) -> String {
+    if max == 0 { return String::new(); }
+    if s.chars().count() <= max { return s.to_string(); }
+    if max == 1 { return "…".to_string(); }
+    let mut out: String = s.chars().take(max - 1).collect();
+    out.push('…');
+    out
+}
+
+/// Full tree: every topic, subtopic and task on its own indented row.
+fn today_tree_full_lines(tree: &[TodayTopic<'_>], width: usize) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    for topic in tree {
+        let color = theme::cat_color(topic.category);
+        lines.push(Line::from(Span::styled(
+            clip_text(&format!("▾ {}", topic.title), width),
+            Style::default().fg(color).add_modifier(Modifier::BOLD),
+        )));
+        for (si, sub) in topic.subtopics.iter().enumerate() {
+            let last_sub = si + 1 == topic.subtopics.len();
+            let branch = if last_sub { "└" } else { "├" };
+            lines.push(Line::from(Span::styled(
+                clip_text(&format!("  {branch} {}", sub.title), width),
+                Style::default().fg(theme::muted()).add_modifier(Modifier::BOLD),
+            )));
+            let cont = if last_sub { "    " } else { "  │ " };
+            let title_budget = width.saturating_sub(6);
+            for task in &sub.tasks {
+                let (mark, mark_color) = if task.status == "completed" {
+                    ("✓", theme::good())
+                } else {
+                    ("○", theme::muted())
+                };
+                lines.push(Line::from(vec![
+                    Span::styled(cont.to_string(), Style::default().fg(theme::border())),
+                    Span::styled(format!("{mark} "), Style::default().fg(mark_color)),
+                    Span::styled(clip_text(&task.title, title_budget), Style::default().fg(theme::text())),
+                ]));
+            }
+        }
+    }
+    lines
+}
+
+/// Compact tree for tight panels: one "topic › subtopic" header per group, tasks below it.
+fn today_tree_compact_lines(tree: &[TodayTopic<'_>], width: usize) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    for topic in tree {
+        let color = theme::cat_color(topic.category);
+        for sub in &topic.subtopics {
+            let prefix = "▾ ";
+            let sep = " › ";
+            let avail = width.saturating_sub(prefix.chars().count() + sep.chars().count());
+            let (topic_show, sub_show) = if topic.title.chars().count() + sub.title.chars().count() <= avail {
+                (topic.title.to_string(), sub.title.to_string())
+            } else {
+                let topic_share = (avail + 1) / 2;
+                let sub_share = avail.saturating_sub(topic_share);
+                (clip_text(topic.title, topic_share.min(avail)), clip_text(sub.title, sub_share))
+            };
+            lines.push(Line::from(vec![
+                Span::styled(prefix, Style::default().fg(color).add_modifier(Modifier::BOLD)),
+                Span::styled(topic_show, Style::default().fg(color).add_modifier(Modifier::BOLD)),
+                Span::styled(sep, Style::default().fg(theme::muted())),
+                Span::styled(sub_show, Style::default().fg(theme::muted()).add_modifier(Modifier::BOLD)),
+            ]));
+            let title_budget = width.saturating_sub(6);
+            for (ti, task) in sub.tasks.iter().enumerate() {
+                let last_task = ti + 1 == sub.tasks.len();
+                let branch = if last_task { "  └ " } else { "  ├ " };
+                let (mark, mark_color) = if task.status == "completed" {
+                    ("✓", theme::good())
+                } else {
+                    ("○", theme::muted())
+                };
+                lines.push(Line::from(vec![
+                    Span::styled(branch.to_string(), Style::default().fg(theme::border())),
+                    Span::styled(format!("{mark} "), Style::default().fg(mark_color)),
+                    Span::styled(clip_text(&task.title, title_budget), Style::default().fg(theme::text())),
+                ]));
+            }
+        }
+    }
+    lines
+}
+
+fn overdue_line(t: &Task, width: usize) -> Line<'static> {
+    let suffix = if width >= 18 { format!(" {}", t.task_date.format("%d %b")) } else { String::new() };
+    let title_budget = width.saturating_sub(2 + suffix.chars().count()).max(1);
+    Line::from(vec![
+        Span::styled("! ", Style::default().fg(theme::bad()).add_modifier(Modifier::BOLD)),
+        Span::styled(clip_text(&t.title, title_budget), Style::default().fg(theme::text())),
+        Span::styled(suffix, Style::default().fg(theme::muted())),
+    ])
+}
+
+fn today_lines_for(tree: &[TodayTopic<'_>], width: usize, max_rows: usize) -> Vec<Line<'static>> {
+    if max_rows == 0 { return Vec::new(); }
+    if tree.is_empty() {
+        return vec![Line::from(Span::styled("Nothing today.", Style::default().fg(theme::muted())))];
+    }
+    let full = today_tree_full_lines(tree, width);
+    let mut lines = if full.len() <= max_rows { full } else { today_tree_compact_lines(tree, width) };
+    lines.truncate(max_rows);
+    lines
+}
+
 fn draw_compact_lists(f: &mut Frame, area: Rect, app: &App) {
+    let tree = group_today_tasks(&app.dashboard.today_tasks);
+    let overdue = &app.dashboard.overdue;
     if area.height < 8 {
-        // Short dashboards: keep both today and overdue readable in one box.
+        // Short dashboards: today's tree and overdue share one box.
         let block = chart_block(" Today / Late ", theme::cat_color("technical"));
         f.render_widget(block.clone(), area);
         let inner = block.inner(area);
         let max_rows = inner.height as usize;
-        let today = &app.dashboard.today_tasks;
-        let overdue = &app.dashboard.overdue;
-        let reserve_overdue = if overdue.is_empty() { 0 } else { 1 };
-        let today_rows = today.len().min(max_rows.saturating_sub(reserve_overdue));
-        let overdue_rows = overdue.len().min(max_rows.saturating_sub(today_rows));
-        let mut lines = Vec::new();
-        for t in today.iter().take(today_rows) {
-            let (mark, color) = if t.status == "completed" { ("✓ ", theme::good()) } else { ("○ ", theme::muted()) };
-            let title: String = t.title.chars().take(inner.width.saturating_sub(2) as usize).collect();
-            lines.push(Line::from(vec![
-                Span::styled(mark, Style::default().fg(color)),
-                Span::styled(title, Style::default().fg(theme::text())),
-            ]));
-        }
-        for t in overdue.iter().take(overdue_rows) {
-            let suffix = if inner.width >= 18 { format!(" {}", t.task_date.format("%d %b")) } else { String::new() };
-            let avail = (inner.width as usize).saturating_sub(2 + suffix.len());
-            let title: String = t.title.chars().take(avail).collect();
-            lines.push(Line::from(vec![
-                Span::styled("! ", Style::default().fg(theme::bad()).add_modifier(Modifier::BOLD)),
-                Span::styled(title, Style::default().fg(theme::text())),
-                Span::styled(suffix, Style::default().fg(theme::muted())),
-            ]));
+        let reserve = if overdue.is_empty() { 0 } else { 1 };
+        let today_budget = max_rows.saturating_sub(reserve);
+        let mut lines = if tree.is_empty() && today_budget == 0 {
+            Vec::new()
+        } else if tree.is_empty() {
+            vec![Line::from(Span::styled("Nothing today.", Style::default().fg(theme::muted())))]
+        } else {
+            today_lines_for(&tree, inner.width as usize, today_budget)
+        };
+        let remaining = max_rows.saturating_sub(lines.len());
+        for t in overdue.iter().take(remaining) {
+            lines.push(overdue_line(t, inner.width as usize));
         }
         if lines.is_empty() {
             lines.push(Line::from(Span::styled("Nothing due today.", Style::default().fg(theme::good()))));
@@ -458,40 +602,34 @@ fn draw_compact_lists(f: &mut Frame, area: Rect, app: &App) {
         f.render_widget(Paragraph::new(lines), inner);
         return;
     }
-    let rows = Layout::default().direction(Direction::Vertical)
-        .constraints([Constraint::Ratio(1, 2), Constraint::Ratio(1, 2)]).split(area);
-    let mut today = Vec::new();
-    if app.dashboard.today_tasks.is_empty() {
-        today.push(Line::from(Span::styled("Nothing today.", Style::default().fg(theme::muted()))));
-    }
-    for t in app.dashboard.today_tasks.iter().take(rows[0].height.saturating_sub(2) as usize) {
-        let (mark, color) = if t.status == "completed" { ("✓", theme::good()) } else { ("○", theme::muted()) };
-        let title: String = t.title.chars().take(18).collect();
-        today.push(Line::from(vec![
-            Span::styled(format!("{mark} "), Style::default().fg(color)),
-            Span::styled(title, Style::default().fg(theme::text())),
-        ]));
-    }
-    f.render_widget(Paragraph::new(today).block(chart_block(" Today ", theme::cat_color("technical"))), rows[0]);
 
-    let mut overdue = Vec::new();
-    if app.dashboard.overdue.is_empty() {
-        overdue.push(Line::from(Span::styled("No overdue.", Style::default().fg(theme::good()))));
-    }
-    for t in app.dashboard.overdue.iter().take(rows[1].height.saturating_sub(2) as usize) {
-        let title: String = t.title.chars().take(13).collect();
-        overdue.push(Line::from(vec![
-            Span::styled("! ", Style::default().fg(theme::bad()).add_modifier(Modifier::BOLD)),
-            Span::styled(format!("{title:<13}"), Style::default().fg(theme::text())),
-            Span::styled(format!(" {}", t.task_date.format("%d %b")), Style::default().fg(theme::muted())),
-        ]));
-    }
-    f.render_widget(Paragraph::new(overdue).block(chart_block(" Overdue ", theme::bad())), rows[1]);
+    let full_lines = today_tree_full_lines(&tree, area.width.saturating_sub(2) as usize).len();
+    let desired = if tree.is_empty() { 1 } else { full_lines };
+    let max_today = area.height.saturating_sub(3);
+    let today_h = ((desired + 2) as u16).clamp(3, max_today.max(3));
+    let rows = Layout::default().direction(Direction::Vertical)
+        .constraints([Constraint::Length(today_h), Constraint::Min(3)]).split(area);
+
+    let today_block = chart_block(" Today ", theme::cat_color("technical"));
+    let today_inner = today_block.inner(rows[0]);
+    let today = today_lines_for(&tree, today_inner.width as usize, today_inner.height as usize);
+    f.render_widget(Paragraph::new(today).block(today_block), rows[0]);
+
+    let overdue_block = chart_block(" Overdue ", theme::bad());
+    let overdue_inner = overdue_block.inner(rows[1]);
+    let overdue_lines: Vec<Line<'static>> = if overdue.is_empty() {
+        vec![Line::from(Span::styled("No overdue.", Style::default().fg(theme::good())))]
+    } else {
+        overdue.iter().take(overdue_inner.height as usize)
+            .map(|t| overdue_line(t, overdue_inner.width as usize))
+            .collect()
+    };
+    f.render_widget(Paragraph::new(overdue_lines).block(overdue_block), rows[1]);
 }
 
 fn draw_charts(f: &mut Frame, app: &App, area: Rect) {
     let rows = Layout::default().direction(Direction::Vertical)
-        .constraints([Constraint::Percentage(52), Constraint::Percentage(48)]).split(area);
+        .constraints([Constraint::Percentage(45), Constraint::Percentage(55)]).split(area);
 
     let top = Layout::default().direction(Direction::Horizontal)
         .constraints([Constraint::Ratio(1, 2), Constraint::Ratio(1, 2)]).split(rows[0]);

@@ -26,10 +26,15 @@ pub struct Subtopic {
 #[derive(Clone, Debug)]
 pub struct Task {
     pub id: String,
+    pub subtopic_id: String,
     pub title: String,
     pub notes: String,
     pub task_date: NaiveDate,
     pub status: String,
+    pub topic_id: String,
+    pub topic_title: String,
+    pub subtopic_title: String,
+    pub category: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -193,9 +198,10 @@ impl<'a> Repo<'a> {
     fn map_task_row(r: &duckdb::Row<'_>) -> duckdb::Result<Task> {
         let date_s: String = r.get(4)?;
         Ok(Task {
-            id:r.get(0)?, title:r.get(2)?, notes:r.get(3)?,
+            id:r.get(0)?, subtopic_id:r.get(1)?, title:r.get(2)?, notes:r.get(3)?,
             task_date: NaiveDate::parse_from_str(&date_s, "%Y-%m-%d").unwrap_or_else(|_| Local::now().date_naive()),
             status:r.get(5)?,
+            subtopic_title:r.get(7)?, topic_id:r.get(8)?, topic_title:r.get(9)?, category:r.get(10)?,
         })
     }
     const TASK_SELECT: &'static str = "SELECT tk.id,tk.subtopic_id,tk.title,tk.notes,CAST(tk.task_date AS VARCHAR),tk.status,CAST(tk.completed_at AS VARCHAR),s.title,s.topic_id,t.title,t.category
@@ -212,10 +218,8 @@ impl<'a> Repo<'a> {
     }
     /// Fetch every task for a topic in one query, keyed by subtopic id (avoids N+1 on Detail).
     pub fn list_tasks_for_topic(&self, topic_id: &str) -> Result<Vec<(String, Task)>> {
-        let mut stmt = self.con.prepare(
-            "SELECT tk.id, tk.subtopic_id, tk.title, tk.notes, CAST(tk.task_date AS VARCHAR), tk.status
-             FROM tasks tk JOIN subtopics s ON s.id=tk.subtopic_id
-             WHERE s.topic_id=? ORDER BY tk.task_date, tk.created_at")?;
+        let q = format!("{} WHERE s.topic_id=? ORDER BY tk.task_date, tk.created_at", Self::TASK_SELECT);
+        let mut stmt = self.con.prepare(&q)?;
         let rows = stmt.query_map([topic_id], |r| Ok((r.get::<_, String>(1)?, Self::map_task_row(r)?)))?;
         let mut out = Vec::new();
         for r in rows { out.push(r?); }

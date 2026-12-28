@@ -224,6 +224,46 @@ mod tests {
     }
 
     #[test]
+    fn today_panel_renders_topic_subtopic_task_tree() {
+        let db = temp_db();
+        let repo = Repo::new(&db.con);
+        let today = Local::now().date_naive();
+        let algos = repo.create_topic("theoretical", "Algorithms", "").unwrap();
+        let sorting = repo.create_subtopic(&algos, "Sorting", "").unwrap();
+        let task = repo.create_task(&sorting, "Merge sort", today, "").unwrap();
+        repo.set_task_completed(&task, true).unwrap();
+        repo.create_task(&sorting, "Quick sort", today, "").unwrap();
+        let rust = repo.create_topic("technical", "Rust", "").unwrap();
+        let ownership = repo.create_subtopic(&rust, "Ownership", "").unwrap();
+        repo.create_task(&ownership, "Borrow rules", today, "").unwrap();
+        let mut app = App::new(&db).unwrap();
+
+        let (text, _) = render(&mut app, 140, 42);
+        let lines: Vec<&str> = text.lines().collect();
+        let row = |needle: &str| lines.iter().position(|l| l.contains(needle))
+            .unwrap_or_else(|| panic!("missing '{needle}' in today tree:\n{text}"));
+        let topic1 = row("▾ Algorithms");
+        let sub1 = row("Sorting");
+        let task_done = row("Merge sort");
+        let task_open = row("Quick sort");
+        let topic2 = row("▾ Rust");
+        let sub2 = row("Ownership");
+        let task3 = row("Borrow rules");
+        assert!(
+            topic1 < sub1 && sub1 < task_done && task_done < task_open
+                && task_open < topic2 && topic2 < sub2 && sub2 < task3,
+            "today panel must render topic -> subtopic -> task order:\n{text}"
+        );
+        assert!(lines[task_done].contains('✓'), "completed task mark missing");
+        assert!(lines[task_open].contains('○'), "pending task mark missing");
+
+        // Compact terminal still shows a tree under the combined Today / Late panel.
+        let (small, _) = render(&mut app, 80, 24);
+        assert!(small.contains("Today / Late") && small.contains('▾') && small.contains('├'),
+            "compact today panel should keep tree structure:\n{small}");
+    }
+
+    #[test]
     fn category_share_centres_pie_and_puts_legend_on_top() {
         let db = temp_db();
         let repo = Repo::new(&db.con);
